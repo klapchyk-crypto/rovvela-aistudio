@@ -1,0 +1,392 @@
+export type Role = "traveler" | "host" | "admin";
+
+export type CategoryId =
+  | "apartment"
+  | "house"
+  | "cottage"
+  | "guesthouse"
+  | "glamping"
+  | "camping"
+  | "tent"
+  | "motorhome"
+  | "caravan"
+  | "rvpark";
+
+export type ListingStatus =
+  | "demo"
+  | "draft"
+  | "pending"
+  | "moderation"
+  | "approved"
+  | "published"
+  | "needs_fixes"
+  | "rejected"
+  | "paused"
+  | "blocked"
+  | "archived";
+
+export type Currency = "UAH" | "EUR" | "USD";
+export type Cancellation = "flexible" | "moderate" | "strict";
+
+export interface HistoryEntry {
+  at: string;
+  actor: string;
+  action: string;
+  note: string;
+}
+
+export interface SeasonalPrice {
+  id: string;
+  from: string;
+  to: string;
+  price: number;
+}
+
+/** Fields the owner fills in the wizard. */
+export interface ListingForm {
+  category: CategoryId | null;
+  title: string;
+  description: string;
+  guests: number;
+  sleeps: number;
+  bedrooms: number;
+  beds: number;
+  bathrooms: number;
+  features: string[];
+  country: string;
+  region: string;
+  city: string;
+  address: string;
+  lat: number;
+  lng: number;
+  photos: string[];
+  amenities: string[];
+  price: number;
+  currency: Currency;
+  includedGuests: number;
+  extraGuestFee: number;
+  minNights: number;
+  deposit: number;
+  cancellation: Cancellation;
+  checkIn: string;
+  checkOut: string;
+  blockedDates: string[];
+  seasonal: SeasonalPrice[];
+}
+
+export interface Listing extends ListingForm {
+  id: string;
+  category: CategoryId;
+  status: ListingStatus;
+  /** Marks initial showcase/demo objects separately from real host listings. */
+  isDemo?: boolean;
+  hostId: string;
+  hostUid?: string;
+  pausedBy: "" | "host" | "admin";
+  moderationNote: string;
+  rating: number;
+  reviewsCount: number;
+  views: number;
+  createdAt: string;
+  updatedAt: string;
+  history: HistoryEntry[];
+  /** Optional admin-configured commission override (%) for this specific listing */
+  commissionOverridePct?: number | null;
+}
+
+export interface Draft {
+  /** id of the listing being edited, or "" for a new one */
+  listingId: string;
+  step: number;
+  agreed: boolean;
+  savedAt: string;
+  form: ListingForm;
+}
+
+export type UserStatus = "active" | "blocked";
+
+export interface HostPayoutSettings {
+  method: "iban" | "card";
+  destination: string;
+  okpo?: string;
+  recipientName: string;
+  payoutSchedule?: "after_checkout" | "weekly" | "manual";
+  updatedAt?: string;
+}
+
+export interface User {
+  id: string;
+  uid?: string;
+  name: string;
+  email: string;
+  phone: string;
+  role: Role;
+  status: UserStatus;
+  city: string;
+  joinedAt: string;
+  lastActive: string;
+  about: string;
+  activity: { at: string; text: string }[];
+  favorites?: string[];
+  legalAcceptedAt?: string;
+  legalVersion?: string;
+  payoutSettings?: HostPayoutSettings;
+}
+
+export type BookingStatus = "awaiting_payment" | "pending" | "confirmed" | "completed" | "cancelled";
+export type BookingPaymentStatus =
+  | "unpaid"
+  | "pending"
+  | "paid"
+  | "partial_refund"
+  | "refunded"
+  | "failed";
+
+export interface Booking {
+  id: string;
+  listingId: string;
+  travelerId: string;
+  travelerUid?: string;
+  hostId: string;
+  hostUid?: string;
+  from: string;
+  to: string;
+  guests: number;
+  nights: number;
+  total: number;
+  commission: number;
+  commissionPct?: number;
+  providerFeePct?: number;
+  providerFee?: number;
+  netPlatformRevenue?: number;
+  status: BookingStatus;
+  createdAt: string;
+  paymentStatus?: BookingPaymentStatus;
+  paymentOrderId?: string;
+  paymentProvider?: string;
+  paymentMode?: "test" | "live";
+  currency?: Currency;
+  refundAmount?: number;
+  refundRef?: string;
+  refundReason?: string;
+}
+
+export type PaymentType = "payment" | "commission" | "refund" | "payout";
+export type PaymentStatus = "success" | "pending" | "failed";
+
+export interface Payment {
+  id: string;
+  bookingId: string;
+  type: PaymentType;
+  amount: number;
+  status: PaymentStatus;
+  at: string;
+  party: string;
+  travelerUid?: string;
+  hostUid?: string;
+  orderId?: string;
+  provider?: string;
+  mode?: "test" | "live";
+  transferRef?: string;
+  currency?: Currency;
+}
+
+export type PayoutRequestStatus = "requested" | "approved" | "processing" | "paid" | "rejected";
+
+export interface PayoutRequest {
+  id: string;
+  hostId: string;
+  hostUid: string;
+  hostName: string;
+  amount: number;
+  currency: Currency;
+  method: "iban" | "card";
+  destination: string;
+  okpo?: string;
+  recipientName: string;
+  status: PayoutRequestStatus;
+  transferRef: string;
+  note: string;
+  requestedAt: string;
+  processedAt: string;
+  processedBy: string;
+  mode: "manual_bank" | "provider_api";
+}
+
+export type NotificationEmailStatus =
+  | "sent"
+  | "queued_unconfigured"
+  | "failed"
+  | "not_applicable";
+
+export interface AppNotification {
+  id: string;
+  userId: string;
+  userUid: string;
+  role: Role;
+  event: string;
+  title: string;
+  body: string;
+  channel: "in_app" | "email";
+  emailStatus: NotificationEmailStatus;
+  emailTo?: string;
+  read: boolean;
+  createdAt: string;
+  link?: string;
+}
+
+export type LegalDocSlug =
+  | "terms"
+  | "host-terms"
+  | "privacy"
+  | "personal-data"
+  | "cookies"
+  | "booking-rules"
+  | "cancellation-refund"
+  | "commission-rules"
+  | "disputes"
+  | "platform-rules";
+
+export interface LegalDocument {
+  id: LegalDocSlug;
+  slug: LegalDocSlug;
+  title: string;
+  category: "general" | "privacy" | "bookings" | "finance";
+  version: string;
+  updatedAt: string;
+  updatedBy: string;
+  requiresLawyerReview: boolean;
+  summary: string;
+  content: string;
+}
+
+export type ReviewStatus = "published" | "flagged" | "hidden";
+
+export interface Review {
+  id: string;
+  listingId: string;
+  authorId: string;
+  authorUid?: string;
+  hostUid?: string;
+  rating: number;
+  text: string;
+  at: string;
+  status: ReviewStatus;
+  complaint: string;
+  hiddenReason: string;
+  reply: string;
+}
+
+export type TicketStatus = "open" | "in_progress" | "resolved";
+
+export interface Ticket {
+  id: string;
+  userId: string;
+  userUid?: string;
+  from: "traveler" | "host";
+  subject: string;
+  status: TicketStatus;
+  updatedAt: string;
+  messages: { from: "user" | "support"; text: string; at: string }[];
+}
+
+export interface Thread {
+  id: string;
+  listingId: string;
+  travelerId: string;
+  travelerUid?: string;
+  hostId: string;
+  hostUid?: string;
+  unread: boolean;
+  messages: { from: "guest" | "host"; text: string; at: string }[];
+}
+
+export interface AuditEntry {
+  id: string;
+  at: string;
+  actor: string;
+  actorUid?: string;
+  action: string;
+  target: string;
+  result: "success" | "denied";
+}
+
+export interface Region {
+  id: string;
+  name: string;
+  enabled: boolean;
+  cities: string[];
+}
+
+export interface HostNotice {
+  id: string;
+  hostId: string;
+  hostUid?: string;
+  bookingId?: string;
+  text: string;
+  at: string;
+  read: boolean;
+}
+
+export interface Settings {
+  platformName: string;
+  supportEmail: string;
+  defaultCurrency: Currency;
+  commissionPct: number;
+  providerFeePct?: number;
+  categoryCommissions?: Partial<Record<CategoryId, number>>;
+  premoderation: boolean;
+  minPhotos: number;
+  maxPhotos: number;
+  minDescription: number;
+  moderationSlaHours: number;
+  autoFlagComplaints: boolean;
+  notifyNewListing: boolean;
+  notifyComplaint: boolean;
+  notifyPayout: boolean;
+  notifyDigest: boolean;
+  /** Toggle visibility of demo/showcase listings on the catalog and map. */
+  showDemoListings?: boolean;
+}
+
+export interface AppState {
+  version: number;
+  role: Role | null;
+  listings: Listing[];
+  users: User[];
+  bookings: Booking[];
+  payments: Payment[];
+  payoutRequests: PayoutRequest[];
+  notifications: AppNotification[];
+  legalDocs: LegalDocument[];
+  reviews: Review[];
+  tickets: Ticket[];
+  threads: Thread[];
+  audit: AuditEntry[];
+  regions: Region[];
+  disabledCategories: CategoryId[];
+  notices: HostNotice[];
+  favorites: string[];
+  draft: Draft | null;
+  settings: Settings;
+}
+
+export interface BookingLock {
+  id: string;
+  listingId: string;
+  bookingId: string;
+  date: string;
+  hostUid: string;
+}
+
+export interface AuthSession {
+  authReady: boolean;
+  uid: string | null;
+  email: string | null;
+  emailVerified: boolean;
+  displayName: string | null;
+  photoURL: string | null;
+  isAdmin: boolean;
+  dbSeeded: boolean | null;
+  syncing: boolean;
+}

@@ -1,0 +1,1374 @@
+import type { RealtimeChannel, SupabaseClient } from "@supabase/supabase-js";
+import {
+  getSupabaseBrowserClient,
+  isSupabaseConfigured,
+  type SupabaseAuthUser,
+} from "@/lib/supabase";
+import { addDays, toISODate } from "./format";
+import { DEFAULT_LEGAL_DOCS } from "./legal-defaults";
+import { resolveListingPhotoUrl } from "./photos";
+import { buildSeed } from "./seed";
+import type {
+  AppNotification,
+  AppState,
+  AuditEntry,
+  Booking,
+  BookingLock,
+  BookingStatus,
+  CategoryId,
+  Draft,
+  HostNotice,
+  LegalDocument,
+  Listing,
+  ListingStatus,
+  Payment,
+  PayoutRequest,
+  Region,
+  Review,
+  Role,
+  SeasonalPrice,
+  Settings,
+  Thread,
+  Ticket,
+  User,
+} from "./types";
+
+function nowIso(): string {
+  const d = new Date();
+  return `${toISODate(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:00`;
+}
+
+function getClient(): SupabaseClient {
+  const client = getSupabaseBrowserClient();
+  if (!client) {
+    throw new Error("Supabase не налаштовано (відсутні VITE_SUPABASE_URL / VITE_SUPABASE_PUBLISHABLE_KEY).");
+  }
+  return client;
+}
+
+// ---------- Row Mappers (PostgreSQL snake_case -> App camelCase) ----------
+
+function mapProfileRow(row: Record<string, unknown>): User {
+  const id = String(row["id"] ?? "");
+  const authUid = typeof row["auth_user_id"] === "string" ? row["auth_user_id"] : undefined;
+  return {
+    id,
+    ...(authUid ? { uid: authUid } : {}),
+    name: String(row["full_name"] ?? ""),
+    email: String(row["email"] ?? ""),
+    phone: String(row["phone"] ?? ""),
+    role: (row["role"] === "admin" || row["role"] === "host" ? row["role"] : "traveler") as Role,
+    status: row["status"] === "blocked" ? "blocked" : "active",
+    city: String(row["city"] ?? ""),
+    joinedAt: String(row["joined_at"] ?? toISODate(new Date())).slice(0, 10),
+    lastActive: String(row["last_active_at"] ?? nowIso()),
+    about: String(row["about"] ?? ""),
+    activity: Array.isArray(row["activity"])
+      ? (row["activity"] as { at: string; text: string }[])
+      : [],
+    ...(row["payout_settings"] && typeof row["payout_settings"] === "object"
+      ? { payoutSettings: row["payout_settings"] as NonNullable<User["payoutSettings"]> }
+      : {}),
+    ...(typeof row["legal_accepted_at"] === "string"
+      ? { legalAcceptedAt: row["legal_accepted_at"] }
+      : {}),
+    ...(typeof row["legal_version"] === "string"
+      ? { legalVersion: row["legal_version"] }
+      : {}),
+  };
+}
+
+function mapPublicHostRow(row: Record<string, unknown>): User {
+  const id = String(row["id"] ?? "");
+  return {
+    id,
+    name: String(row["full_name"] ?? "Власник"),
+    email: "",
+    phone: "",
+    role: "host",
+    status: "active",
+    city: String(row["city"] ?? ""),
+    joinedAt: String(row["joined_at"] ?? toISODate(new Date())).slice(0, 10),
+    lastActive: "",
+    about: "",
+    activity: [],
+  };
+}
+
+function mapListingRows(
+  listingRows: Record<string, unknown>[],
+  photoRows: Record<string, unknown>[],
+  amenityRows: Record<string, unknown>[],
+  seasonalRows: Record<string, unknown>[],
+  availabilityRows: Record<string, unknown>[],
+): Listing[] {
+  const photosByListing = new Map<string, { url: string; sort: number }[]>();
+  for (const p of photoRows) {
+    const lid = String(p["listing_id"] ?? "");
+    const list = photosByListing.get(lid) ?? [];
+    list.push({ url: String(p["url"] ?? ""), sort: Number(p["sort_order"] ?? 0) });
+    photosByListing.set(lid, list);
+  }
+
+  const amenitiesByListing = new Map<string, string[]>();
+  for (const a of amenityRows) {
+    const lid = String(a["listing_id"] ?? "");
+    const list = amenitiesByListing.get(lid) ?? [];
+    list.push(String(a["amenity_code"] ?? ""));
+    amenitiesByListing.set(lid, list);
+  }
+
+  const seasonalByListing = new Map<string, SeasonalPrice[]>();
+  for (const sp of seasonalRows) {
+    const lid = String(sp["listing_id"] ?? "");
+    const list = seasonalByListing.get(lid) ?? [];
+    list.push({
+      id: String(sp["id"] ?? ""),
+      from: String(sp["start_date"] ?? "").slice(0, 10),
+      to: String(sp["end_date"] ?? "").slice(0, 10),
+      price: Number(sp["nightly_price"] ?? 0),
+    });
+    seasonalByListing.set(lid, list);
+  }
+
+  const blockedByListing = new Map<string, string[]>();
+  for (const av of availabilityRows) {
+    if (av["status"] !== "blocked") continue;
+    const lid = String(av["listing_id"] ?? "");
+    const list = blockedByListing.get(lid) ?? [];
+    list.push(String(av["day"] ?? "").slice(0, 10));
+    blockedByListing.set(lid, list);
+  }
+
+  return listingRows.map((row) => {
+    const id = String(row["id"] ?? "");
+    const category = String(row["category"] ?? "house") as CategoryId;
+    const rawPhotos = (photosByListing.get(id) ?? [])
+      .sort((a, b) => a.sort - b.sort)
+      .map((p) => resolveListingPhotoUrl(p.url, category));
+    const hostUid = typeof row["host_auth_uid"] === "string" ? row["host_auth_uid"] : undefined;
+
+    return {
+      id,
+      category,
+      status: String(row["status"] ?? "draft") as ListingStatus,
+      isDemo: Boolean(row["is_demo"]),
+      hostId: String(row["host_id"] ?? ""),
+      ...(hostUid ? { hostUid } : {}),
+      pausedBy: (row["paused_by"] === "host" || row["paused_by"] === "admin"
+        ? row["paused_by"]
+        : "") as Listing["pausedBy"],
+      moderationNote: String(row["moderation_note"] ?? ""),
+      title: String(row["title"] ?? ""),
+      description: String(row["description"] ?? ""),
+      guests: Number(row["guests"] ?? 2),
+      sleeps: Number(row["sleeps"] ?? 2),
+      bedrooms: Number(row["bedrooms"] ?? 0),
+      beds: Number(row["beds"] ?? 0),
+      bathrooms: Number(row["bathrooms"] ?? 0),
+      features: Array.isArray(row["features"]) ? (row["features"] as string[]) : [],
+      country: String(row["country"] ?? "Україна"),
+      region: String(row["region"] ?? ""),
+      city: String(row["city"] ?? ""),
+      address: String(row["address"] ?? ""),
+      lat: Number(row["lat"] ?? 0),
+      lng: Number(row["lng"] ?? 0),
+      photos: rawPhotos,
+      amenities: amenitiesByListing.get(id) ?? [],
+      price: Number(row["price"] ?? 0),
+      currency: (row["currency"] === "EUR" || row["currency"] === "USD"
+        ? row["currency"]
+        : "UAH") as Listing["currency"],
+      includedGuests: Number(row["included_guests"] ?? 2),
+      extraGuestFee: Number(row["extra_guest_fee"] ?? 0),
+      minNights: Number(row["min_nights"] ?? 1),
+      deposit: Number(row["deposit"] ?? 0),
+      cancellation: (row["cancellation"] === "flexible" || row["cancellation"] === "strict"
+        ? row["cancellation"]
+        : "moderate") as Listing["cancellation"],
+      checkIn: String(row["check_in_time"] ?? "15:00"),
+      checkOut: String(row["check_out_time"] ?? "11:00"),
+      blockedDates: blockedByListing.get(id) ?? [],
+      seasonal: seasonalByListing.get(id) ?? [],
+      rating: Number(row["rating"] ?? 0),
+      reviewsCount: Number(row["reviews_count"] ?? 0),
+      views: Number(row["views"] ?? 0),
+      createdAt: String(row["created_at"] ?? nowIso()),
+      updatedAt: String(row["updated_at"] ?? nowIso()),
+      history: Array.isArray(row["history"]) ? (row["history"] as Listing["history"]) : [],
+      ...(row["commission_override_pct"] !== null && row["commission_override_pct"] !== undefined
+        ? { commissionOverridePct: Number(row["commission_override_pct"]) }
+        : {}),
+    };
+  });
+}
+
+function mapBookingRow(row: Record<string, unknown>): Booking {
+  const travelerUid =
+    typeof row["traveler_auth_uid"] === "string" ? row["traveler_auth_uid"] : undefined;
+  const hostUid = typeof row["host_auth_uid"] === "string" ? row["host_auth_uid"] : undefined;
+  return {
+    id: String(row["id"] ?? ""),
+    listingId: String(row["listing_id"] ?? ""),
+    travelerId: String(row["traveler_id"] ?? ""),
+    ...(travelerUid ? { travelerUid } : {}),
+    hostId: String(row["host_id"] ?? ""),
+    ...(hostUid ? { hostUid } : {}),
+    from: String(row["check_in"] ?? "").slice(0, 10),
+    to: String(row["check_out"] ?? "").slice(0, 10),
+    guests: Number(row["guests"] ?? 1),
+    nights: Number(row["nights"] ?? 1),
+    total: Number(row["total_amount"] ?? 0),
+    commission: Number(row["commission_amount"] ?? 0),
+    ...(row["commission_pct"] != null ? { commissionPct: Number(row["commission_pct"]) } : {}),
+    ...(row["provider_fee_pct"] != null ? { providerFeePct: Number(row["provider_fee_pct"]) } : {}),
+    ...(row["provider_fee"] != null ? { providerFee: Number(row["provider_fee"]) } : {}),
+    ...(row["net_platform_revenue"] != null
+      ? { netPlatformRevenue: Number(row["net_platform_revenue"]) }
+      : {}),
+    status: String(row["status"] ?? "pending") as BookingStatus,
+    createdAt: String(row["created_at"] ?? nowIso()),
+    paymentStatus: String(row["payment_status"] ?? "unpaid") as NonNullable<Booking["paymentStatus"]>,
+    ...(typeof row["payment_order_id"] === "string"
+      ? { paymentOrderId: row["payment_order_id"] }
+      : {}),
+    ...(typeof row["payment_provider"] === "string"
+      ? { paymentProvider: row["payment_provider"] }
+      : {}),
+    ...(row["payment_mode"] === "live" || row["payment_mode"] === "test"
+      ? { paymentMode: row["payment_mode"] }
+      : {}),
+    currency: (row["currency"] === "EUR" || row["currency"] === "USD"
+      ? row["currency"]
+      : "UAH") as NonNullable<Booking["currency"]>,
+    ...(row["refund_amount"] != null ? { refundAmount: Number(row["refund_amount"]) } : {}),
+    ...(typeof row["refund_ref"] === "string" ? { refundRef: row["refund_ref"] } : {}),
+    ...(typeof row["refund_reason"] === "string" ? { refundReason: row["refund_reason"] } : {}),
+  };
+}
+
+function mapPaymentRow(row: Record<string, unknown>): Payment {
+  const rawStatus = String(row["status"] ?? "pending");
+  const mappedStatus: Payment["status"] =
+    rawStatus === "paid" || rawStatus === "success"
+      ? "success"
+      : rawStatus === "failed" || rawStatus === "cancelled"
+        ? "failed"
+        : "pending";
+  return {
+    id: String(row["id"] ?? ""),
+    bookingId: String(row["booking_id"] ?? ""),
+    type: String(row["payment_type"] ?? "payment") as Payment["type"],
+    amount: Number(row["amount"] ?? 0),
+    status: mappedStatus,
+    at: String(row["created_at"] ?? nowIso()),
+    party: String(row["party"] ?? ""),
+    ...(typeof row["traveler_auth_uid"] === "string"
+      ? { travelerUid: row["traveler_auth_uid"] }
+      : {}),
+    ...(typeof row["host_auth_uid"] === "string" ? { hostUid: row["host_auth_uid"] } : {}),
+    ...(typeof row["order_id"] === "string" ? { orderId: row["order_id"] } : {}),
+    ...(typeof row["provider"] === "string" ? { provider: row["provider"] } : {}),
+    ...(row["mode"] === "live" || row["mode"] === "test" ? { mode: row["mode"] } : {}),
+    ...(typeof row["transaction_ref"] === "string" ? { transferRef: row["transaction_ref"] } : {}),
+    currency: (row["currency"] === "EUR" || row["currency"] === "USD"
+      ? row["currency"]
+      : "UAH") as NonNullable<Payment["currency"]>,
+  };
+}
+
+function mapPayoutRow(row: Record<string, unknown>): PayoutRequest {
+  return {
+    id: String(row["id"] ?? ""),
+    hostId: String(row["host_id"] ?? ""),
+    hostUid: String(row["host_auth_uid"] ?? row["host_id"] ?? ""),
+    hostName: String(row["host_name"] ?? ""),
+    amount: Number(row["amount"] ?? 0),
+    currency: (row["currency"] === "EUR" || row["currency"] === "USD"
+      ? row["currency"]
+      : "UAH") as PayoutRequest["currency"],
+    method: row["method"] === "card" ? "card" : "iban",
+    destination: String(row["destination"] ?? ""),
+    ...(typeof row["okpo"] === "string" ? { okpo: row["okpo"] } : {}),
+    recipientName: String(row["recipient_name"] ?? ""),
+    status: String(row["status"] ?? "requested") as PayoutRequest["status"],
+    transferRef: String(row["transfer_ref"] ?? ""),
+    note: String(row["note"] ?? ""),
+    requestedAt: String(row["requested_at"] ?? nowIso()),
+    processedAt: String(row["processed_at"] ?? ""),
+    processedBy: String(row["processed_by"] ?? ""),
+    mode: row["mode"] === "provider_api" ? "provider_api" : "manual_bank",
+  };
+}
+
+function mapReviewRow(row: Record<string, unknown>): Review {
+  return {
+    id: String(row["id"] ?? ""),
+    listingId: String(row["listing_id"] ?? ""),
+    authorId: String(row["author_id"] ?? ""),
+    ...(typeof row["author_auth_uid"] === "string" ? { authorUid: row["author_auth_uid"] } : {}),
+    ...(typeof row["host_auth_uid"] === "string" ? { hostUid: row["host_auth_uid"] } : {}),
+    rating: Number(row["rating"] ?? 5),
+    text: String(row["text"] ?? ""),
+    at: String(row["created_at"] ?? nowIso()),
+    status: String(row["status"] ?? "published") as Review["status"],
+    complaint: String(row["complaint"] ?? ""),
+    hiddenReason: String(row["hidden_reason"] ?? ""),
+    reply: String(row["reply"] ?? ""),
+  };
+}
+
+function mapNotificationRow(row: Record<string, unknown>): AppNotification {
+  return {
+    id: String(row["id"] ?? ""),
+    userId: String(row["user_id"] ?? ""),
+    userUid: String(row["user_auth_uid"] ?? row["user_id"] ?? ""),
+    role: String(row["role"] ?? "traveler") as Role,
+    event: String(row["event"] ?? "notice"),
+    title: String(row["title"] ?? ""),
+    body: String(row["body"] ?? ""),
+    channel: row["channel"] === "email" ? "email" : "in_app",
+    emailStatus: String(row["email_status"] ?? "not_applicable") as AppNotification["emailStatus"],
+    ...(typeof row["email_to"] === "string" ? { emailTo: row["email_to"] } : {}),
+    read: Boolean(row["is_read"]),
+    createdAt: String(row["created_at"] ?? nowIso()),
+    ...(typeof row["link"] === "string" ? { link: row["link"] } : {}),
+  };
+}
+
+function mapHostNoticesFromNotifications(notifs: AppNotification[]): HostNotice[] {
+  return notifs
+    .filter((n) => n.role === "host")
+    .map((n) => ({
+      id: n.id,
+      hostId: n.userId,
+      hostUid: n.userUid,
+      text: n.body || n.title,
+      at: n.createdAt,
+      read: n.read,
+    }));
+}
+
+function mapMessagesToThreads(rows: Record<string, unknown>[]): Thread[] {
+  const map = new Map<string, Thread>();
+  for (const row of rows) {
+    const threadId = String(row["thread_id"] ?? "");
+    if (!threadId) continue;
+    const existing = map.get(threadId);
+    const msg = {
+      from: (row["sender_role"] === "host" ? "host" : "guest") as "guest" | "host",
+      text: String(row["body"] ?? ""),
+      at: String(row["created_at"] ?? nowIso()),
+    };
+    if (existing) {
+      existing.messages.push(msg);
+      if (!row["is_read"] && msg.from === "guest") {
+        existing.unread = true;
+      }
+    } else {
+      map.set(threadId, {
+        id: threadId,
+        listingId: String(row["listing_id"] ?? ""),
+        travelerId: String(row["traveler_id"] ?? ""),
+        ...(typeof row["traveler_auth_uid"] === "string"
+          ? { travelerUid: row["traveler_auth_uid"] }
+          : {}),
+        hostId: String(row["host_id"] ?? ""),
+        ...(typeof row["host_auth_uid"] === "string" ? { hostUid: row["host_auth_uid"] } : {}),
+        unread: !row["is_read"] && msg.from === "guest",
+        messages: [msg],
+      });
+    }
+  }
+  return Array.from(map.values());
+}
+
+function mapTicketRow(row: Record<string, unknown>): Ticket {
+  return {
+    id: String(row["id"] ?? ""),
+    userId: String(row["user_id"] ?? ""),
+    ...(typeof row["user_auth_uid"] === "string" ? { userUid: row["user_auth_uid"] } : {}),
+    from: row["sender_role"] === "host" ? "host" : "traveler",
+    subject: String(row["subject"] ?? ""),
+    status: String(row["status"] ?? "open") as Ticket["status"],
+    updatedAt: String(row["updated_at"] ?? nowIso()),
+    messages: Array.isArray(row["messages"]) ? (row["messages"] as Ticket["messages"]) : [],
+  };
+}
+
+function mapAuditRow(row: Record<string, unknown>): AuditEntry {
+  return {
+    id: String(row["id"] ?? ""),
+    at: String(row["created_at"] ?? nowIso()),
+    actor: String(row["actor_name"] ?? "Адміністратор"),
+    ...(typeof row["actor_auth_uid"] === "string" ? { actorUid: row["actor_auth_uid"] } : {}),
+    action: String(row["action"] ?? ""),
+    target: String(row["target_id"] ?? ""),
+    result: row["result"] === "denied" ? "denied" : "success",
+  };
+}
+
+function mapSettingsRow(row: Record<string, unknown> | null): {
+  settings: Settings;
+  disabledCategories: CategoryId[];
+  regions: Region[];
+  legalDocs: LegalDocument[];
+} | null {
+  if (!row) return null;
+  const fallback = buildSeed();
+  return {
+    settings: {
+      platformName: String(row["platform_name"] ?? fallback.settings.platformName),
+      supportEmail: String(row["support_email"] ?? fallback.settings.supportEmail),
+      defaultCurrency: (row["default_currency"] === "EUR" || row["default_currency"] === "USD"
+        ? row["default_currency"]
+        : "UAH") as Settings["defaultCurrency"],
+      commissionPct: Number(row["commission_pct"] ?? fallback.settings.commissionPct),
+      providerFeePct: Number(row["provider_fee_pct"] ?? fallback.settings.providerFeePct ?? 2),
+      categoryCommissions:
+        row["category_commissions"] && typeof row["category_commissions"] === "object"
+          ? (row["category_commissions"] as NonNullable<Settings["categoryCommissions"]>)
+          : {},
+      premoderation: Boolean(row["premoderation"] ?? true),
+      minPhotos: Number(row["min_photos"] ?? 3),
+      maxPhotos: Number(row["max_photos"] ?? 10),
+      minDescription: Number(row["min_description"] ?? 60),
+      moderationSlaHours: Number(row["moderation_sla_hours"] ?? 24),
+      autoFlagComplaints: Boolean(row["auto_flag_complaints"] ?? true),
+      notifyNewListing: Boolean(row["notify_new_listing"] ?? true),
+      notifyComplaint: Boolean(row["notify_complaint"] ?? true),
+      notifyPayout: Boolean(row["notify_payout"] ?? false),
+      notifyDigest: Boolean(row["notify_digest"] ?? true),
+      showDemoListings: row["show_demo_listings"] !== false,
+    },
+    disabledCategories: Array.isArray(row["disabled_categories"])
+      ? (row["disabled_categories"] as CategoryId[])
+      : [],
+    regions:
+      Array.isArray(row["regions"]) && row["regions"].length > 0
+        ? (row["regions"] as Region[])
+        : fallback.regions,
+    legalDocs:
+      Array.isArray(row["legal_docs"]) && row["legal_docs"].length > 0
+        ? (row["legal_docs"] as LegalDocument[])
+        : DEFAULT_LEGAL_DOCS,
+  };
+}
+
+function mapBookingLocks(rows: Record<string, unknown>[]): BookingLock[] {
+  return rows
+    .filter((r) => r["status"] === "booked")
+    .map((r) => {
+      const listingId = String(r["listing_id"] ?? "");
+      const date = String(r["day"] ?? "").slice(0, 10);
+      return {
+        id: `${listingId}_${date}`,
+        listingId,
+        bookingId: String(r["booking_id"] ?? ""),
+        date,
+        hostUid: String(r["host_auth_uid"] ?? ""),
+      };
+    });
+}
+
+// ---------- Public & Authenticated Data Loaders ----------
+
+export interface PublicCatalogLoadResult {
+  dbSeeded: boolean;
+  bookingLocks: BookingLock[];
+  state: Partial<AppState>;
+}
+
+export async function loadPublicCatalog(): Promise<PublicCatalogLoadResult> {
+  if (!isSupabaseConfigured()) {
+    return { dbSeeded: false, bookingLocks: [], state: {} };
+  }
+  const client = getClient();
+
+  const [settingsRes, listingsRes, photosRes, amenitiesRes, seasonalRes, availRes, reviewsRes, hostsRes] =
+    await Promise.all([
+      client.from("platform_settings").select("*").eq("id", "platform").maybeSingle(),
+      client.from("listings").select("*").in("status", ["published", "demo"]),
+      client.from("listing_photos").select("*"),
+      client.from("listing_amenities").select("*"),
+      client.from("seasonal_prices").select("*"),
+      client.from("availability").select("*"),
+      client.from("reviews").select("*").eq("status", "published").order("created_at", { ascending: false }),
+      client.from("public_host_profiles").select("*"),
+    ]);
+
+  const mappedSettings = mapSettingsRow((settingsRes.data as Record<string, unknown> | null) ?? null);
+  const listingRows = (listingsRes.data ?? []) as Record<string, unknown>[];
+  const dbSeeded = Boolean(mappedSettings || listingRows.length > 0);
+  if (!dbSeeded) {
+    return { dbSeeded: false, bookingLocks: [], state: {} };
+  }
+
+  const availRows = (availRes.data ?? []) as Record<string, unknown>[];
+  const listings = mapListingRows(
+    listingRows,
+    (photosRes.data ?? []) as Record<string, unknown>[],
+    (amenitiesRes.data ?? []) as Record<string, unknown>[],
+    (seasonalRes.data ?? []) as Record<string, unknown>[],
+    availRows,
+  );
+  const reviews = ((reviewsRes.data ?? []) as Record<string, unknown>[]).map(mapReviewRow);
+  const users = ((hostsRes.data ?? []) as Record<string, unknown>[]).map(mapPublicHostRow);
+
+  return {
+    dbSeeded: true,
+    bookingLocks: mapBookingLocks(availRows),
+    state: {
+      ...(mappedSettings ?? {}),
+      listings,
+      reviews,
+      users,
+    },
+  };
+}
+
+export interface AuthenticatedLoadResult {
+  dbSeeded: boolean;
+  isAdmin: boolean;
+  currentUserRecord: User;
+  favorites: string[];
+  draft: Draft | null;
+  bookingLocks: BookingLock[];
+  state: Partial<AppState>;
+}
+
+export async function loadAuthenticatedUserData(
+  authUser: SupabaseAuthUser,
+): Promise<AuthenticatedLoadResult> {
+  const client = getClient();
+
+  // Ensure profile exists (trigger creates it on signup; upsert covers pre-existing users)
+  let { data: profileRow } = await client
+    .from("profiles")
+    .select("*")
+    .eq("auth_user_id", authUser.uid)
+    .maybeSingle();
+
+  if (!profileRow) {
+    const insertRes = await client
+      .from("profiles")
+      .upsert(
+        {
+          id: authUser.uid,
+          auth_user_id: authUser.uid,
+          role: "traveler",
+          status: "active",
+          full_name: authUser.displayName ?? authUser.email?.split("@")[0] ?? "Користувач",
+          email: authUser.email ?? "",
+          avatar_url: authUser.photoURL ?? null,
+          joined_at: toISODate(new Date()),
+          last_active_at: new Date().toISOString(),
+        },
+        { onConflict: "id" },
+      )
+      .select("*")
+      .maybeSingle();
+    profileRow = insertRes.data;
+  }
+
+  const currentUserRecord: User = profileRow
+    ? mapProfileRow(profileRow as Record<string, unknown>)
+    : {
+        id: authUser.uid,
+        uid: authUser.uid,
+        name: authUser.displayName ?? authUser.email?.split("@")[0] ?? "Користувач",
+        email: authUser.email ?? "",
+        phone: "",
+        role: "traveler",
+        status: "active",
+        city: "",
+        joinedAt: toISODate(new Date()),
+        lastActive: nowIso(),
+        about: "",
+        activity: [],
+      };
+
+  const isAdmin = currentUserRecord.role === "admin" && currentUserRecord.status === "active";
+  const draft =
+    profileRow && typeof (profileRow as Record<string, unknown>)["draft"] === "object"
+      ? ((profileRow as Record<string, unknown>)["draft"] as Draft | null)
+      : null;
+
+  const [
+    settingsRes,
+    listingsRes,
+    photosRes,
+    amenitiesRes,
+    seasonalRes,
+    availRes,
+    bookingsRes,
+    paymentsRes,
+    payoutsRes,
+    notifsRes,
+    messagesRes,
+    reviewsRes,
+    ticketsRes,
+    favsRes,
+    usersRes,
+    auditRes,
+  ] = await Promise.all([
+    client.from("platform_settings").select("*").eq("id", "platform").maybeSingle(),
+    client.from("listings").select("*"),
+    client.from("listing_photos").select("*"),
+    client.from("listing_amenities").select("*"),
+    client.from("seasonal_prices").select("*"),
+    client.from("availability").select("*"),
+    client.from("bookings").select("*").order("created_at", { ascending: false }),
+    client.from("payments").select("*").order("created_at", { ascending: false }),
+    client.from("owner_payouts").select("*").order("requested_at", { ascending: false }),
+    client.from("notifications").select("*").order("created_at", { ascending: false }).limit(200),
+    client.from("messages").select("*").order("created_at", { ascending: true }),
+    client.from("reviews").select("*").order("created_at", { ascending: false }),
+    client.from("support_requests").select("*").order("updated_at", { ascending: false }),
+    client.from("favorites").select("listing_id").eq("user_id", currentUserRecord.id),
+    isAdmin
+      ? client.from("profiles").select("*")
+      : client.from("public_host_profiles").select("*"),
+    isAdmin
+      ? client.from("admin_logs").select("*").order("created_at", { ascending: false }).limit(200)
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+  ]);
+
+  const mappedSettings = mapSettingsRow((settingsRes.data as Record<string, unknown> | null) ?? null);
+  const listingRows = (listingsRes.data ?? []) as Record<string, unknown>[];
+  const dbSeeded = Boolean(mappedSettings || listingRows.length > 0);
+  const availRows = (availRes.data ?? []) as Record<string, unknown>[];
+
+  const listings = mapListingRows(
+    listingRows,
+    (photosRes.data ?? []) as Record<string, unknown>[],
+    (amenitiesRes.data ?? []) as Record<string, unknown>[],
+    (seasonalRes.data ?? []) as Record<string, unknown>[],
+    availRows,
+  );
+  const bookings = ((bookingsRes.data ?? []) as Record<string, unknown>[]).map(mapBookingRow);
+  const payments = ((paymentsRes.data ?? []) as Record<string, unknown>[]).map(mapPaymentRow);
+  const payoutRequests = ((payoutsRes.data ?? []) as Record<string, unknown>[]).map(mapPayoutRow);
+  const notifications = ((notifsRes.data ?? []) as Record<string, unknown>[]).map(mapNotificationRow);
+  const notices = mapHostNoticesFromNotifications(notifications);
+  const threads = mapMessagesToThreads((messagesRes.data ?? []) as Record<string, unknown>[]);
+  const reviews = ((reviewsRes.data ?? []) as Record<string, unknown>[]).map(mapReviewRow);
+  const tickets = ((ticketsRes.data ?? []) as Record<string, unknown>[]).map(mapTicketRow);
+  const favorites = ((favsRes.data ?? []) as Record<string, unknown>[]).map((r) =>
+    String(r["listing_id"] ?? ""),
+  );
+  const audit = ((auditRes.data ?? []) as Record<string, unknown>[]).map(mapAuditRow);
+
+  const rawUsers = ((usersRes.data ?? []) as Record<string, unknown>[]).map((r) =>
+    isAdmin ? mapProfileRow(r) : mapPublicHostRow(r),
+  );
+  const users = [
+    ...rawUsers.filter((u) => u.id !== currentUserRecord.id),
+    currentUserRecord,
+  ];
+
+  return {
+    dbSeeded,
+    isAdmin,
+    currentUserRecord,
+    favorites,
+    draft,
+    bookingLocks: mapBookingLocks(availRows),
+    state: {
+      role: currentUserRecord.role,
+      ...(mappedSettings ?? {}),
+      listings,
+      bookings,
+      payments,
+      payoutRequests,
+      notifications,
+      notices,
+      threads,
+      reviews,
+      tickets,
+      users,
+      audit,
+    },
+  };
+}
+
+// ---------- Realtime Subscriptions ----------
+
+export function subscribePublicCatalogUpdates(
+  onRefresh: () => void,
+): () => void {
+  const client = getSupabaseBrowserClient();
+  if (!client) return () => {};
+
+  const channel: RealtimeChannel = client
+    .channel("rovela-public-catalog")
+    .on("postgres_changes", { event: "*", schema: "public", table: "listings" }, () => onRefresh())
+    .on("postgres_changes", { event: "*", schema: "public", table: "availability" }, () => onRefresh())
+    .subscribe();
+
+  return () => {
+    void client.removeChannel(channel);
+  };
+}
+
+export function subscribeLiveUpdates(
+  uid: string,
+  _isAdmin: boolean,
+  onRefresh: () => void,
+): () => void {
+  const client = getSupabaseBrowserClient();
+  if (!client) return () => {};
+
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const debounced = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => onRefresh(), 350);
+  };
+
+  const channel: RealtimeChannel = client
+    .channel(`rovela-live-${uid}`)
+    .on("postgres_changes", { event: "*", schema: "public", table: "listings" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "bookings" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "availability" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "payments" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "owner_payouts" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "reviews" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "support_requests" }, debounced)
+    .subscribe();
+
+  return () => {
+    if (timer) clearTimeout(timer);
+    void client.removeChannel(channel);
+  };
+}
+
+// ---------- Persistence Writers ----------
+
+export async function persistAuditOnly(entry: AuditEntry, actorUid?: string): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("admin_logs").insert({
+    id: entry.id,
+    actor_id: actorUid ?? entry.actorUid ?? null,
+    actor_auth_uid: actorUid ?? entry.actorUid ?? null,
+    actor_name: entry.actor,
+    action: entry.action,
+    target_type: "platform",
+    target_id: entry.target,
+    result: entry.result,
+    created_at: entry.at,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistUserFields(
+  profileId: string,
+  patch: Partial<{
+    name: string;
+    phone: string;
+    city: string;
+    about: string;
+    role: Role;
+    status: User["status"];
+    activity: User["activity"];
+    payoutSettings: User["payoutSettings"];
+    legalAcceptedAt: string;
+    legalVersion: string;
+    lastActive: string;
+  }>,
+): Promise<void> {
+  const client = getClient();
+  const payload: Record<string, unknown> = {};
+  if (patch.name !== undefined) payload["full_name"] = patch.name;
+  if (patch.phone !== undefined) payload["phone"] = patch.phone;
+  if (patch.city !== undefined) payload["city"] = patch.city;
+  if (patch.about !== undefined) payload["about"] = patch.about;
+  if (patch.role !== undefined) payload["role"] = patch.role;
+  if (patch.status !== undefined) payload["status"] = patch.status;
+  if (patch.activity !== undefined) payload["activity"] = patch.activity;
+  if (patch.payoutSettings !== undefined) payload["payout_settings"] = patch.payoutSettings;
+  if (patch.legalAcceptedAt !== undefined) payload["legal_accepted_at"] = patch.legalAcceptedAt;
+  if (patch.legalVersion !== undefined) payload["legal_version"] = patch.legalVersion;
+  if (patch.lastActive !== undefined) payload["last_active_at"] = patch.lastActive;
+
+  if (Object.keys(payload).length === 0) return;
+  const { error } = await client.from("profiles").update(payload).eq("id", profileId);
+  if (error) throw new Error(error.message);
+}
+
+export async function persistFavorites(userId: string, listingId: string, isAdded: boolean): Promise<void> {
+  const client = getClient();
+  if (isAdded) {
+    const { error } = await client
+      .from("favorites")
+      .upsert({ user_id: userId, listing_id: listingId }, { onConflict: "user_id,listing_id" });
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await client
+      .from("favorites")
+      .delete()
+      .eq("user_id", userId)
+      .eq("listing_id", listingId);
+    if (error) throw new Error(error.message);
+  }
+}
+
+export async function persistDraft(userId: string, draft: Draft | null): Promise<void> {
+  const client = getClient();
+  const { error } = await client
+    .from("profiles")
+    .update({ draft })
+    .eq("id", userId);
+  if (error) throw new Error(error.message);
+}
+
+export async function persistListing(
+  listing: Listing,
+  _isNew: boolean,
+  notice?: HostNotice,
+  auditEntry?: AuditEntry,
+  actorUid?: string,
+): Promise<void> {
+  const client = getClient();
+  const row = {
+    id: listing.id,
+    host_id: listing.hostId,
+    host_auth_uid: listing.hostUid ?? null,
+    category: listing.category,
+    status: listing.status,
+    is_demo: Boolean(listing.isDemo),
+    title: listing.title,
+    description: listing.description,
+    guests: listing.guests,
+    sleeps: listing.sleeps,
+    bedrooms: listing.bedrooms,
+    beds: listing.beds,
+    bathrooms: listing.bathrooms,
+    features: listing.features,
+    country: listing.country,
+    region: listing.region,
+    city: listing.city,
+    address: listing.address,
+    lat: listing.lat,
+    lng: listing.lng,
+    price: listing.price,
+    currency: listing.currency,
+    included_guests: listing.includedGuests,
+    extra_guest_fee: listing.extraGuestFee,
+    min_nights: listing.minNights,
+    deposit: listing.deposit,
+    cancellation: listing.cancellation,
+    check_in_time: listing.checkIn,
+    check_out_time: listing.checkOut,
+    paused_by: listing.pausedBy,
+    moderation_note: listing.moderationNote,
+    commission_override_pct: listing.commissionOverridePct ?? null,
+    rating: listing.rating,
+    reviews_count: listing.reviewsCount,
+    views: listing.views,
+    history: listing.history,
+  };
+
+  const { error } = await client.from("listings").upsert(row, { onConflict: "id" });
+  if (error) throw new Error(error.message);
+
+  // Sync listing_photos
+  await client.from("listing_photos").delete().eq("listing_id", listing.id);
+  if (listing.photos.length > 0) {
+    await client.from("listing_photos").insert(
+      listing.photos.map((url, idx) => ({
+        listing_id: listing.id,
+        storage_bucket: "listing-photos",
+        url,
+        sort_order: idx,
+        is_cover: idx === 0,
+      })),
+    );
+  }
+
+  // Sync listing_amenities
+  await client.from("listing_amenities").delete().eq("listing_id", listing.id);
+  if (listing.amenities.length > 0) {
+    await client.from("listing_amenities").insert(
+      listing.amenities.map((code) => ({ listing_id: listing.id, amenity_code: code })),
+    );
+  }
+
+  // Sync seasonal_prices
+  await client.from("seasonal_prices").delete().eq("listing_id", listing.id);
+  if (listing.seasonal.length > 0) {
+    await client.from("seasonal_prices").insert(
+      listing.seasonal.map((sp) => ({
+        id: sp.id,
+        listing_id: listing.id,
+        label: "Сезонна ціна",
+        start_date: sp.from,
+        end_date: sp.to,
+        nightly_price: sp.price,
+      })),
+    );
+  }
+
+  // Sync host-blocked calendar dates in availability (never touch booked locks!)
+  await client
+    .from("availability")
+    .delete()
+    .eq("listing_id", listing.id)
+    .eq("status", "blocked");
+  if (listing.blockedDates.length > 0) {
+    await client.from("availability").upsert(
+      listing.blockedDates.map((day) => ({
+        listing_id: listing.id,
+        day,
+        status: "blocked",
+        host_auth_uid: listing.hostUid ?? null,
+      })),
+      { onConflict: "listing_id,day", ignoreDuplicates: true },
+    );
+  }
+
+  if (notice) {
+    await persistAppNotification({
+      id: notice.id,
+      userId: notice.hostId,
+      userUid: notice.hostUid ?? notice.hostId,
+      role: "host",
+      event: "listing_update",
+      title: "Оновлення об'єкта",
+      body: notice.text,
+      channel: "in_app",
+      emailStatus: "not_applicable",
+      read: notice.read,
+      createdAt: notice.at,
+      link: "/host/listings",
+    });
+  }
+
+  if (auditEntry) {
+    await persistAuditOnly(auditEntry, actorUid);
+  }
+}
+
+export async function persistDeleteListing(id: string): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("listings").delete().eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
+/**
+ * Atomic booking creation backed by PostgreSQL RPC `create_booking_atomic` + GIST exclusion constraint.
+ */
+export async function persistCreateBooking(
+  booking: Booking,
+  notice: HostNotice,
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("create_booking_atomic", {
+    p_booking_id: booking.id,
+    p_listing_id: booking.listingId,
+    p_check_in: booking.from,
+    p_check_out: booking.to,
+    p_guests: booking.guests,
+    p_initial_status: booking.status === "pending" ? "pending" : "awaiting_payment",
+  });
+  if (error) {
+    throw new Error(error.message);
+  }
+
+  await persistAppNotification({
+    id: notice.id,
+    userId: notice.hostId,
+    userUid: notice.hostUid ?? notice.hostId,
+    role: "host",
+    event: "booking_created",
+    title: `Нове бронювання ${booking.id}`,
+    body: notice.text,
+    channel: "in_app",
+    emailStatus: "not_applicable",
+    read: false,
+    createdAt: notice.at,
+    link: "/host/bookings",
+  });
+}
+
+export async function persistBookingStatus(
+  booking: Booking,
+  status: BookingStatus,
+  _travelerName: string,
+  auditEntry?: AuditEntry,
+  actorUid?: string,
+): Promise<void> {
+  const client = getClient();
+  if (status === "cancelled") {
+    const { error } = await client.rpc("cancel_booking_atomic", {
+      p_booking_id: booking.id,
+      p_refund_amount: booking.refundAmount ?? 0,
+      p_refund_ref: booking.refundRef ?? null,
+      p_refund_reason: booking.refundReason ?? null,
+    });
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await client
+      .from("bookings")
+      .update({ status })
+      .eq("id", booking.id);
+    if (error) throw new Error(error.message);
+
+    if (status === "confirmed") {
+      const days: Record<string, unknown>[] = [];
+      for (let i = 0; i < booking.nights; i += 1) {
+        days.push({
+          listing_id: booking.listingId,
+          day: addDays(booking.from, i),
+          status: "booked",
+          booking_id: booking.id,
+          host_auth_uid: booking.hostUid ?? null,
+        });
+      }
+      if (days.length > 0) {
+        await client.from("availability").upsert(days, { onConflict: "listing_id,day" });
+      }
+    }
+  }
+
+  if (auditEntry) {
+    await persistAuditOnly(auditEntry, actorUid);
+  }
+}
+
+export async function persistBookingPaymentConfirmed(
+  booking: Booking,
+  orderId: string,
+  provider: string,
+  mode: "test" | "live",
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client
+    .from("bookings")
+    .update({
+      status: booking.status === "awaiting_payment" || booking.status === "pending"
+        ? "confirmed"
+        : booking.status,
+      payment_status: "paid",
+      payment_order_id: orderId,
+      payment_provider: provider,
+      payment_mode: mode,
+    })
+    .eq("id", booking.id);
+  if (error) throw new Error(error.message);
+}
+
+export async function persistBookingPaymentFailed(
+  booking: Booking,
+  orderId: string,
+): Promise<void> {
+  const client = getClient();
+  await client
+    .from("bookings")
+    .update({
+      payment_status: "failed",
+      payment_order_id: orderId,
+    })
+    .eq("id", booking.id);
+}
+
+export async function persistBookingRefundUpdate(params: {
+  booking: Booking;
+  nextBookingStatus: BookingStatus;
+  nextPaymentStatus: "partial_refund" | "refunded";
+  cumulativeRefunded: number;
+  refundRef: string;
+  refundReason: string;
+  auditEntry?: AuditEntry;
+  actorUid?: string;
+}): Promise<void> {
+  const client = getClient();
+  if (params.nextBookingStatus === "cancelled") {
+    const { error } = await client.rpc("cancel_booking_atomic", {
+      p_booking_id: params.booking.id,
+      p_refund_amount: params.cumulativeRefunded,
+      p_refund_ref: params.refundRef || null,
+      p_refund_reason: params.refundReason || null,
+    });
+    if (error) throw new Error(error.message);
+  } else {
+    const { error } = await client
+      .from("bookings")
+      .update({
+        status: params.nextBookingStatus,
+        payment_status: params.nextPaymentStatus,
+        refund_amount: params.cumulativeRefunded,
+        refund_ref: params.refundRef || null,
+        refund_reason: params.refundReason || null,
+      })
+      .eq("id", params.booking.id);
+    if (error) throw new Error(error.message);
+  }
+
+  if (params.auditEntry) {
+    await persistAuditOnly(params.auditEntry, params.actorUid);
+  }
+}
+
+export async function persistPaymentStatus(
+  id: string,
+  status: "success" | "failed",
+  auditEntry?: AuditEntry,
+  actorUid?: string,
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("payments").update({ status }).eq("id", id);
+  if (error) throw new Error(error.message);
+  if (auditEntry) await persistAuditOnly(auditEntry, actorUid);
+}
+
+export async function persistCreatePayoutRequest(req: PayoutRequest): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("owner_payouts").insert({
+    id: req.id,
+    host_id: req.hostId,
+    host_auth_uid: req.hostUid || null,
+    host_name: req.hostName,
+    amount: req.amount,
+    currency: req.currency,
+    method: req.method,
+    destination: req.destination,
+    okpo: req.okpo ?? null,
+    recipient_name: req.recipientName,
+    status: req.status,
+    transfer_ref: req.transferRef,
+    note: req.note,
+    mode: req.mode,
+    requested_at: req.requestedAt,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistPayoutRequestDecision(
+  req: PayoutRequest,
+  auditEntry?: AuditEntry,
+  actorUid?: string,
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client
+    .from("owner_payouts")
+    .update({
+      status: req.status,
+      transfer_ref: req.transferRef,
+      note: req.note,
+      mode: req.mode,
+      processed_at: req.processedAt || new Date().toISOString(),
+      processed_by: req.processedBy,
+    })
+    .eq("id", req.id);
+  if (error) throw new Error(error.message);
+  if (auditEntry) await persistAuditOnly(auditEntry, actorUid);
+}
+
+export async function persistNewReview(review: Review, hostUid: string): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("reviews").insert({
+    id: review.id,
+    listing_id: review.listingId,
+    author_id: review.authorId,
+    author_auth_uid: review.authorUid ?? null,
+    host_auth_uid: hostUid || null,
+    rating: review.rating,
+    text: review.text,
+    status: review.status,
+    complaint: review.complaint,
+    hidden_reason: review.hiddenReason,
+    reply: review.reply,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistReviewPatch(
+  id: string,
+  patch: Partial<{ status: Review["status"]; complaint: string; hiddenReason: string; reply: string }>,
+  auditEntry?: AuditEntry,
+  actorUid?: string,
+): Promise<void> {
+  const client = getClient();
+  const payload: Record<string, unknown> = {};
+  if (patch.status !== undefined) payload["status"] = patch.status;
+  if (patch.complaint !== undefined) payload["complaint"] = patch.complaint;
+  if (patch.hiddenReason !== undefined) payload["hidden_reason"] = patch.hiddenReason;
+  if (patch.reply !== undefined) payload["reply"] = patch.reply;
+  const { error } = await client.from("reviews").update(payload).eq("id", id);
+  if (error) throw new Error(error.message);
+  if (auditEntry) await persistAuditOnly(auditEntry, actorUid);
+}
+
+export async function persistThreadMessage(
+  thread: Thread,
+  senderRole: "guest" | "host",
+  body: string,
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("messages").insert({
+    thread_id: thread.id,
+    listing_id: thread.listingId,
+    traveler_id: thread.travelerId,
+    traveler_auth_uid: thread.travelerUid ?? null,
+    host_id: thread.hostId,
+    host_auth_uid: thread.hostUid ?? null,
+    sender_role: senderRole,
+    body,
+    is_read: senderRole === "host",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistThreadRead(threadId: string): Promise<void> {
+  const client = getClient();
+  await client.from("messages").update({ is_read: true }).eq("thread_id", threadId);
+}
+
+export async function persistNewTicket(ticket: Ticket): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("support_requests").insert({
+    id: ticket.id,
+    user_id: ticket.userId,
+    user_auth_uid: ticket.userUid ?? null,
+    sender_role: ticket.from,
+    subject: ticket.subject,
+    status: ticket.status,
+    messages: ticket.messages,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistTicketPatch(
+  id: string,
+  patch: Partial<{ status: Ticket["status"]; messages: Ticket["messages"]; updatedAt: string }>,
+  auditEntry?: AuditEntry,
+  actorUid?: string,
+): Promise<void> {
+  const client = getClient();
+  const payload: Record<string, unknown> = {};
+  if (patch.status !== undefined) payload["status"] = patch.status;
+  if (patch.messages !== undefined) payload["messages"] = patch.messages;
+  const { error } = await client.from("support_requests").update(payload).eq("id", id);
+  if (error) throw new Error(error.message);
+  if (auditEntry) await persistAuditOnly(auditEntry, actorUid);
+}
+
+export async function persistAppNotification(notif: AppNotification): Promise<void> {
+  const client = getClient();
+  await client
+    .from("notifications")
+    .upsert(
+      {
+        id: notif.id,
+        user_id: notif.userId,
+        user_auth_uid: notif.userUid || null,
+        role: notif.role,
+        event: notif.event,
+        title: notif.title,
+        body: notif.body,
+        channel: notif.channel,
+        email_status: notif.emailStatus,
+        email_to: notif.emailTo ?? null,
+        link: notif.link ?? null,
+        is_read: notif.read,
+        created_at: notif.createdAt,
+      },
+      { onConflict: "id" },
+    );
+}
+
+export async function persistNotificationsRead(ids: string[]): Promise<void> {
+  if (ids.length === 0) return;
+  const client = getClient();
+  const { error } = await client
+    .from("notifications")
+    .update({ is_read: true })
+    .in("id", ids);
+  if (error) throw new Error(error.message);
+}
+
+export async function persistPlatformSettings(
+  settings: Settings,
+  disabledCategories: CategoryId[],
+  regions: Region[],
+  legalDocs: LegalDocument[],
+  auditEntry?: AuditEntry,
+  actorUid?: string,
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("platform_settings").upsert(
+    {
+      id: "platform",
+      platform_name: settings.platformName,
+      support_email: settings.supportEmail,
+      default_currency: settings.defaultCurrency,
+      commission_pct: settings.commissionPct,
+      provider_fee_pct: settings.providerFeePct ?? 2,
+      category_commissions: settings.categoryCommissions ?? {},
+      premoderation: settings.premoderation,
+      min_photos: settings.minPhotos,
+      max_photos: settings.maxPhotos,
+      min_description: settings.minDescription,
+      moderation_sla_hours: settings.moderationSlaHours,
+      auto_flag_complaints: settings.autoFlagComplaints,
+      notify_new_listing: settings.notifyNewListing,
+      notify_complaint: settings.notifyComplaint,
+      notify_payout: settings.notifyPayout,
+      notify_digest: settings.notifyDigest,
+      show_demo_listings: settings.showDemoListings !== false,
+      disabled_categories: disabledCategories,
+      regions,
+      legal_docs: legalDocs,
+    },
+    { onConflict: "id" },
+  );
+  if (error) throw new Error(error.message);
+  if (auditEntry) await persistAuditOnly(auditEntry, actorUid);
+}
+
+/**
+ * Admin-only browser seed helper (if SQL seed migration 202604120005 was not yet run).
+ */
+export async function seedSupabaseDemoData(): Promise<void> {
+  const client = getClient();
+  const demo = buildSeed();
+
+  await persistPlatformSettings(
+    { ...demo.settings, showDemoListings: true },
+    demo.disabledCategories,
+    demo.regions,
+    demo.legalDocs,
+  );
+
+  const hosts = demo.users.filter((u) => u.role === "host");
+  if (hosts.length > 0) {
+    await client.from("profiles").upsert(
+      hosts.map((u) => ({
+        id: u.id,
+        role: "host",
+        status: u.status,
+        full_name: u.name,
+        email: u.email,
+        phone: u.phone,
+        city: u.city,
+        about: u.about,
+        joined_at: u.joinedAt,
+        is_demo: true,
+      })),
+      { onConflict: "id", ignoreDuplicates: true },
+    );
+  }
+
+  for (const l of demo.listings) {
+    await persistListing(
+      {
+        ...l,
+        isDemo: true,
+        status: l.status === "published" ? "demo" : l.status,
+      },
+      true,
+    );
+  }
+}

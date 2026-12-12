@@ -1,0 +1,42 @@
+# ROVVELA NEXT — Production Netlify Configuration (TanStack Start + Nitro SSR + Supabase)
+# Nitro automatically emits Netlify Functions (.netlify/functions-internal) and static assets into dist/
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+  NITRO_PRESET = "netlify"
+
+# Canonical domain redirects (activates automatically once www.rovvela.com is connected to hosting)
+[[redirects]]
+  from = "https://www.rovvela.com/*"
+  to = "https://rovvela.com/:splat"
+  status = 301
+  force = true
+
+[[redirects]]
+  from = "http://www.rovvela.com/*"
+  to = "https://rovvela.com/:splat"
+  status = 301
+  force = true
+
+# Security & caching headers (applied to all static & SSR responses)
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    X-Frame-Options = "SAMEORIGIN"
+    Permissions-Policy = "camera=(self), microphone=(), geolocation=(self)"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+[[headers]]
+  for = "/api/*"
+  [headers.values]
+    Cache-Control = "no-store"

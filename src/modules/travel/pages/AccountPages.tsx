@@ -1,0 +1,1240 @@
+import { Link, useHydrated, useNavigate } from "@tanstack/react-router";
+import {
+  CalendarCheck,
+  Compass,
+  Database,
+  Heart,
+  KeyRound,
+  LifeBuoy,
+  LogIn,
+  LogOut,
+  Mail,
+  MessageSquare,
+  RotateCcw,
+  ShieldCheck,
+  Star,
+  UserPlus,
+} from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { createPaymentOrder } from "@/lib/commercial-client";
+import { ROLE_LABELS } from "@/modules/shared/catalog";
+import { fmtDate, fmtDateTime, guestsLabel, money, nightsLabel } from "@/modules/shared/format";
+import { CURRENT_LEGAL_VERSION } from "@/modules/shared/legal-defaults";
+import {
+  calcRefundQuote,
+  resolveEffectiveCommissionPct,
+  resolveProviderFeePct,
+} from "@/modules/shared/pricing";
+import {
+  acceptLegalDocuments,
+  addReview,
+  attachBookingPaymentOrder,
+  cancelBookingWithPolicyRefund,
+  createTicket,
+  currentUser,
+  isTravelerOfRecord,
+  loginWithEmailAccount,
+  loginWithGoogle,
+  logoutAccount,
+  registerWithEmailAccount,
+  replyUserTicket,
+  resetDemo,
+  seedDatabase,
+  sendResetPasswordEmail,
+  sendTravelerMessage,
+  setRole,
+  updateProfile,
+  useApp,
+  useAuthSession,
+} from "@/modules/shared/store";
+import type { Role } from "@/modules/shared/types";
+import { isVisibleToTravelers } from "@/modules/shared/rules";
+import { ConfirmDialog, type PendingAction } from "@/modules/shared/ui/confirm";
+import { EmailVerificationCard } from "@/modules/shared/ui/email-verification-card";
+import {
+  Avatar,
+  BookingStatusPill,
+  DemoTag,
+  Empty,
+  Field,
+  inputClass,
+  PageHeader,
+  Panel,
+} from "@/modules/shared/ui/primitives";
+import { ListingCard } from "../ListingCard";
+import { TravelShell } from "../TravelShell";
+
+function TravelerOnly({ children }: { children: ReactNode }) {
+  const app = useApp();
+  const session = useAuthSession();
+  const hydrated = useHydrated();
+  const [busy, setBusy] = useState(false);
+
+  if (!hydrated || !session.authReady)
+    return <div className="h-64 animate-pulse rounded-xl bg-secondary" />;
+  if (!session.uid) {
+    return (
+      <Empty
+        title="Увійдіть у профіль"
+        text="Авторизуйтеся за електронною поштою або через Google (Supabase Auth), щоб керувати своїми бронюваннями, обраним і профілем."
+        action={
+          <div className="flex flex-wrap justify-center gap-2">
+            <Button
+              disabled={busy}
+              onClick={() => {
+                setBusy(true);
+                void loginWithGoogle()
+                  .then(() => {
+                    setRole("traveler");
+                    toast.success("Вхід виконано");
+                  })
+                  .catch((err) =>
+                    toast.error(err instanceof Error ? err.message : "Не вдалося увійти"),
+                  )
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <LogIn /> Увійти через Google
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/login">
+                <Mail /> Вхід за email
+              </Link>
+            </Button>
+          </div>
+        }
+      />
+    );
+  }
+  if (!session.emailVerified) {
+    return <EmailVerificationCard />;
+  }
+  if (app.role === "traveler") return <>{children}</>;
+  return (
+    <Empty
+      title="Розділ мандрівника"
+      text="Перемкніть активний робочий простір на «Мандрівник», щоб переглядати поїздки та профіль."
+      action={<Button onClick={() => setRole("traveler")}>Перейти як мандрівник</Button>}
+    />
+  );
+}
+
+export function FavoritesPage() {
+  const app = useApp();
+  const session = useAuthSession();
+  const items = app.listings.filter(
+    (l) =>
+      app.favorites.includes(l.id) &&
+      isVisibleToTravelers(
+        l,
+        app.disabledCategories,
+        app.regions.filter((r) => !r.enabled).map((r) => r.id),
+      ),
+  );
+  return (
+    <TravelShell wide>
+      <PageHeader
+        title="Обране"
+        description={
+          session.uid
+            ? "Об'єкти, які ви зберегли у своєму обліковому записі Supabase."
+            : "Об'єкти, які ви зберегли в цьому браузері."
+        }
+      />
+      {items.length === 0 ? (
+        <Empty
+          title="Тут поки порожньо"
+          text="Натисніть на серце на картці об'єкта, щоб зберегти його."
+          action={
+            <Button asChild>
+              <Link to="/">Відкрити карту</Link>
+            </Button>
+          }
+        />
+      ) : (
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+          {items.map((l, i) => (
+            <ListingCard key={l.id} listing={l} eager={i < 4} />
+          ))}
+        </div>
+      )}
+    </TravelShell>
+  );
+}
+
+export function TripsPage() {
+  const app = useApp();
+  const navigate = useNavigate();
+  const [action, setAction] = useState<PendingAction | null>(null);
+  const [payingId, setPayingId] = useState("");
+  const [reviewTarget, setReviewTarget] = useState<{ listingId: string; title: string } | null>(
+    null,
+  );
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewText, setReviewText] = useState("");
+  const [threadId, setThreadId] = useState("");
+  const [replyText, setReplyText] = useState("");
+  const me = currentUser(app);
+  const mine = app.bookings.filter((b) => isTravelerOfRecord(b, me));
+  const myThreads = app.threads.filter((t) => isTravelerOfRecord(t, me));
+  const activeThread = myThreads.find((t) => t.id === threadId) ?? myThreads[0];
+
+  const startOnlinePayment = async (bookingId: string) => {
+    const b = mine.find((x) => x.id === bookingId);
+    const l = b ? app.listings.find((x) => x.id === b.listingId) : undefined;
+    if (!b || !l) return;
+    setPayingId(bookingId);
+    try {
+      const effectiveCommissionPct =
+        typeof b.commissionPct === "number"
+          ? b.commissionPct
+          : resolveEffectiveCommissionPct(app.settings, l);
+      const providerFeePct = resolveProviderFeePct(app.settings);
+      const resp = await createPaymentOrder({
+        bookingId: b.id,
+        listingId: l.id,
+        listingTitle: l.title,
+        listingCategory: l.category,
+        hostId: l.hostId,
+        hostUid: l.hostUid ?? l.hostId,
+        travelerName: me?.name ?? "Мандрівник",
+        travelerEmail: me?.email ?? "",
+        price: l.price,
+        seasonal: l.seasonal,
+        includedGuests: l.includedGuests,
+        extraGuestFee: l.extraGuestFee,
+        from: b.from,
+        to: b.to,
+        guests: b.guests,
+        commissionPct: effectiveCommissionPct,
+        providerFeePct,
+        currency: b.currency ?? l.currency,
+        idempotencyKey: `retry:${b.id}:${Date.now()}`,
+      });
+      attachBookingPaymentOrder(
+        b.id,
+        resp.order.orderId,
+        resp.order.provider,
+        resp.order.mode,
+      );
+      void navigate({ to: "/pay/$orderId", params: { orderId: resp.order.orderId } });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Не вдалося відкрити платіжну сторінку");
+    } finally {
+      setPayingId("");
+    }
+  };
+
+  return (
+    <TravelShell>
+      <PageHeader
+        title="Мої бронювання"
+        description="Керуйте поїздками, онлайн-оплатою, повідомленнями власникам та умовами скасування."
+      />
+      <TravelerOnly>
+        {mine.length === 0 ? (
+          <Empty
+            title="Бронювань ще немає"
+            action={
+              <Button asChild>
+                <Link to="/">Знайти житло</Link>
+              </Button>
+            }
+          />
+        ) : (
+          <ul className="space-y-3">
+            {mine.map((b) => {
+              const l = app.listings.find((x) => x.id === b.listingId);
+              const alreadyReviewed = app.reviews.some(
+                (r) =>
+                  r.listingId === b.listingId &&
+                  me &&
+                  (r.authorId === me.id || (me.uid && r.authorUid === me.uid)),
+              );
+              return (
+                <li
+                  key={b.id}
+                  data-testid="trip"
+                  className="grid animate-rise grid-cols-[6rem_minmax(0,1fr)] gap-3 rounded-xl border bg-card p-3 shadow-(--shadow-card) sm:grid-cols-[9rem_minmax(0,1fr)_auto] sm:items-center"
+                >
+                  <img
+                    src={l?.photos[0]}
+                    alt=""
+                    loading="lazy"
+                    width={1400}
+                    height={933}
+                    className="aspect-[4/3] w-full rounded-lg object-cover"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <BookingStatusPill status={b.status} />
+                      {b.paymentStatus && (
+                        <span
+                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                            b.paymentStatus === "paid"
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : b.paymentStatus === "refunded" ||
+                                  b.paymentStatus === "partial_refund"
+                                ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                                : b.paymentStatus === "failed"
+                                  ? "bg-destructive/15 text-destructive"
+                                  : "bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                          }`}
+                        >
+                          {b.paymentStatus === "paid"
+                            ? b.paymentMode === "test"
+                              ? "Оплачено (Тест)"
+                              : "Оплачено"
+                            : b.paymentStatus === "partial_refund"
+                              ? `Часткове повернення (${money(b.refundAmount ?? 0, b.currency)})`
+                              : b.paymentStatus === "refunded"
+                                ? "Повернено"
+                                : b.paymentStatus === "failed"
+                                  ? "Оплата відхилена"
+                                  : "Очікує оплату"}
+                        </span>
+                      )}
+                      <span className="tabular text-xs text-muted-foreground">{b.id}</span>
+                    </div>
+                    {l ? (
+                      <Link
+                        to="/listing/$id"
+                        params={{ id: l.id }}
+                        className="mt-1.5 block truncate font-semibold hover:underline"
+                      >
+                        {l.title}
+                      </Link>
+                    ) : (
+                      <p className="mt-1.5 font-semibold">Об'єкт видалено</p>
+                    )}
+                    <p className="mt-0.5 text-sm text-muted-foreground">
+                      {fmtDate(b.from, false)} – {fmtDate(b.to)} · {nightsLabel(b.nights)} ·{" "}
+                      {guestsLabel(b.guests)}
+                    </p>
+                  </div>
+                  <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 sm:col-span-1 sm:flex-col sm:items-end">
+                    <span className="tabular font-display text-lg font-semibold">
+                      {money(b.total, b.currency)}
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {(b.status === "awaiting_payment" ||
+                        b.status === "pending" ||
+                        b.status === "confirmed") &&
+                        b.paymentStatus !== "paid" &&
+                        b.paymentStatus !== "partial_refund" &&
+                        b.paymentStatus !== "refunded" &&
+                        l && (
+                          <Button
+                            size="sm"
+                            disabled={payingId === b.id}
+                            onClick={() => void startOnlinePayment(b.id)}
+                          >
+                            {payingId === b.id
+                              ? "Відкриття…"
+                              : b.paymentStatus === "failed"
+                                ? "Повторити оплату"
+                                : "Оплатити онлайн"}
+                          </Button>
+                        )}
+                      {(b.status === "awaiting_payment" ||
+                        b.status === "pending" ||
+                        b.status === "confirmed") && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            const refundQuote = calcRefundQuote(
+                              b.total,
+                              l?.cancellation ?? "moderate",
+                              b.from,
+                            );
+                            const isPaid =
+                              b.paymentStatus === "paid" || b.paymentStatus === "partial_refund";
+                            setAction({
+                              title: "Скасувати бронювання?",
+                              description: isPaid
+                                ? `${refundQuote.reason} Розрахункове повернення: ${money(refundQuote.refundAmount, b.currency)} (${refundQuote.refundPercent}%). Дати буде звільнено.`
+                                : `Бронювання ${b.id} буде скасовано, а зайняті дати звільнено.`,
+                              confirmLabel: "Скасувати бронювання",
+                              destructive: true,
+                              onConfirm: () => {
+                                void cancelBookingWithPolicyRefund(b.id, "traveler")
+                                  .then((res) => {
+                                    toast.success(
+                                      res.refundAmount > 0
+                                        ? `Бронювання скасовано. Повернення: ${money(res.refundAmount, b.currency)}`
+                                        : "Бронювання скасовано",
+                                    );
+                                  })
+                                  .catch((err) =>
+                                    toast.error(
+                                      err instanceof Error ? err.message : "Помилка скасування",
+                                    ),
+                                  );
+                              },
+                            });
+                          }}
+                        >
+                          Скасувати
+                        </Button>
+                      )}
+                    </div>
+                    {b.status === "completed" &&
+                      l &&
+                      (alreadyReviewed ? (
+                        <span className="rounded-full bg-secondary px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                          Відгук залишено
+                        </span>
+                      ) : (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setReviewTarget({ listingId: b.listingId, title: l.title });
+                            setReviewRating(5);
+                            setReviewText("");
+                          }}
+                        >
+                          <Star className="size-3.5" /> Залишити відгук
+                        </Button>
+                      ))}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+
+        {myThreads.length > 0 && (
+          <section className="mt-8">
+            <h2 className="mb-3 flex items-center gap-2 text-lg font-semibold">
+              <MessageSquare className="size-4 text-primary" /> Повідомлення з власниками
+            </h2>
+            <div className="grid overflow-hidden rounded-xl border bg-card md:grid-cols-[15rem_minmax(0,1fr)]">
+              <div className="border-r">
+                {myThreads.map((item) => {
+                  const hostName =
+                    app.users.find(
+                      (u) => u.id === item.hostId || (item.hostUid && u.uid === item.hostUid),
+                    )?.name ?? "Власник";
+                  const listingTitle =
+                    app.listings.find((l) => l.id === item.listingId)?.title ?? item.listingId;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setThreadId(item.id)}
+                      className={`w-full border-b p-3.5 text-left transition-colors ${activeThread?.id === item.id ? "bg-accent" : "hover:bg-muted"}`}
+                    >
+                      <p className="text-sm font-medium">{hostName}</p>
+                      <p className="truncate text-xs text-muted-foreground">{listingTitle}</p>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="p-4">
+                {activeThread && (
+                  <>
+                    <div className="max-h-72 space-y-2.5 overflow-y-auto pb-3">
+                      {activeThread.messages.map((m, idx) => (
+                        <div
+                          key={idx}
+                          className={`max-w-[85%] rounded-lg p-3 text-sm ${m.from === "guest" ? "ml-auto bg-primary text-primary-foreground" : "bg-muted"}`}
+                        >
+                          <p>{m.text}</p>
+                          <p className="mt-1 text-[10px] opacity-60">
+                            {fmtDate(m.at)} · {m.at.slice(11, 16)}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                    <form
+                      className="mt-2 flex gap-2 border-t pt-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        if (!replyText.trim()) return;
+                        try {
+                          sendTravelerMessage(activeThread.listingId, replyText);
+                          setReplyText("");
+                          toast.success("Повідомлення надіслано");
+                        } catch (err) {
+                          toast.error(
+                            err instanceof Error
+                              ? err.message
+                              : "Не вдалося надіслати повідомлення",
+                          );
+                        }
+                      }}
+                    >
+                      <input
+                        aria-label="Повідомлення власнику"
+                        value={replyText}
+                        onChange={(e) => setReplyText(e.target.value)}
+                        placeholder="Напишіть власнику…"
+                        className={inputClass}
+                      />
+                      <Button type="submit" disabled={!replyText.trim()}>
+                        Надіслати
+                      </Button>
+                    </form>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
+        )}
+      </TravelerOnly>
+
+      <Dialog open={!!reviewTarget} onOpenChange={(o) => !o && setReviewTarget(null)}>
+        <DialogContent>
+          <DialogTitle>Залишити відгук</DialogTitle>
+          <DialogDescription>{reviewTarget?.title}</DialogDescription>
+          <form
+            className="space-y-4"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!reviewTarget) return;
+              try {
+                addReview(reviewTarget.listingId, reviewRating, reviewText);
+                setReviewTarget(null);
+                toast.success("Дякуємо! Відгук опубліковано");
+              } catch (err) {
+                toast.error(err instanceof Error ? err.message : "Не вдалося зберегти відгук");
+              }
+            }}
+          >
+            <div>
+              <span className="mb-1.5 block text-xs font-medium text-muted-foreground">Оцінка</span>
+              <div className="flex gap-1.5">
+                {[1, 2, 3, 4, 5].map((star) => (
+                  <button
+                    key={star}
+                    type="button"
+                    aria-label={`Оцінка ${star}`}
+                    onClick={() => setReviewRating(star)}
+                    className="rounded-md p-1 hover:bg-accent"
+                  >
+                    <Star
+                      className={`size-6 ${star <= reviewRating ? "fill-ember text-ember" : "text-muted-foreground"}`}
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+            <Field label="Ваш враження від проживання">
+              <textarea
+                required
+                minLength={3}
+                rows={4}
+                value={reviewText}
+                onChange={(e) => setReviewText(e.target.value)}
+                placeholder="Розкажіть про чистоту, розташування та спілкування з власником…"
+                className={`${inputClass} h-auto py-2`}
+              />
+            </Field>
+            <div className="flex justify-end gap-2">
+              <Button type="button" variant="outline" onClick={() => setReviewTarget(null)}>
+                Скасувати
+              </Button>
+              <Button type="submit" disabled={reviewText.trim().length < 3}>
+                Опублікувати відгук
+              </Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog action={action} onClose={() => setAction(null)} />
+    </TravelShell>
+  );
+}
+
+export function ProfilePage() {
+  const app = useApp();
+  const session = useAuthSession();
+  const user = currentUser(app);
+  const [form, setForm] = useState({ name: "", email: "", phone: "", city: "", about: "" });
+  const [action, setAction] = useState<PendingAction | null>(null);
+  const [ticketSubject, setTicketSubject] = useState("");
+  const [ticketMessage, setTicketMessage] = useState("");
+  const [ticketReply, setTicketReply] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    if (user)
+      setForm({
+        name: user.name,
+        email: user.email,
+        phone: user.phone,
+        city: user.city,
+        about: user.about,
+      });
+  }, [user]);
+  const trips = app.bookings.filter((b) => isTravelerOfRecord(b, user));
+  const myTickets = app.tickets.filter(
+    (t) => user && (t.userId === user.id || (user.uid && t.userUid === user.uid)),
+  );
+
+  return (
+    <TravelShell>
+      <PageHeader title="Профіль мандрівника" />
+      <TravelerOnly>
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
+          <div className="space-y-5">
+            <Panel title="Особисті дані" action={<DemoTag>Supabase профіль</DemoTag>}>
+              <form
+                className="grid gap-4 sm:grid-cols-2"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!user) return;
+                  if (form.name.trim().length < 2) return toast.error("Вкажіть ім'я");
+                  updateProfile(user.id, form);
+                  return toast.success("Профіль збережено");
+                }}
+              >
+                <Field label="Ім'я та прізвище">
+                  <input
+                    className={inputClass}
+                    value={form.name}
+                    onChange={(e) => setForm({ ...form, name: e.target.value })}
+                  />
+                </Field>
+                <Field label="Місто">
+                  <input
+                    className={inputClass}
+                    value={form.city}
+                    onChange={(e) => setForm({ ...form, city: e.target.value })}
+                  />
+                </Field>
+                <Field label="Ел. пошта">
+                  <input
+                    type="email"
+                    disabled={Boolean(session.uid)}
+                    className={inputClass}
+                    value={form.email}
+                    onChange={(e) => setForm({ ...form, email: e.target.value })}
+                  />
+                </Field>
+                <Field label="Телефон">
+                  <input
+                    className={inputClass}
+                    value={form.phone}
+                    onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  />
+                </Field>
+                <Field label="Про себе" className="sm:col-span-2">
+                  <textarea
+                    rows={3}
+                    className={`${inputClass} h-auto py-2`}
+                    value={form.about}
+                    onChange={(e) => setForm({ ...form, about: e.target.value })}
+                    placeholder="Кілька слів для власників житла"
+                  />
+                </Field>
+                <div className="sm:col-span-2">
+                  <Button type="submit">Зберегти</Button>
+                </div>
+              </form>
+            </Panel>
+
+            <Panel
+              title="Звернення в підтримку"
+              action={<LifeBuoy className="size-4 text-primary" />}
+            >
+              <form
+                className="grid gap-3"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  try {
+                    const id = createTicket("traveler", ticketSubject, ticketMessage);
+                    setTicketSubject("");
+                    setTicketMessage("");
+                    toast.success(`Звернення ${id} створено`);
+                  } catch (err) {
+                    toast.error(
+                      err instanceof Error ? err.message : "Не вдалося створити звернення",
+                    );
+                  }
+                }}
+              >
+                <Field label="Тема звернення">
+                  <input
+                    required
+                    minLength={3}
+                    className={inputClass}
+                    value={ticketSubject}
+                    onChange={(e) => setTicketSubject(e.target.value)}
+                    placeholder="Наприклад, питання щодо скасування бронювання"
+                  />
+                </Field>
+                <Field label="Повідомлення">
+                  <textarea
+                    required
+                    minLength={5}
+                    rows={2}
+                    className={`${inputClass} h-auto py-2`}
+                    value={ticketMessage}
+                    onChange={(e) => setTicketMessage(e.target.value)}
+                    placeholder="Опишіть вашу ситуацію…"
+                  />
+                </Field>
+                <div>
+                  <Button type="submit" size="sm">
+                    Надіслати звернення
+                  </Button>
+                </div>
+              </form>
+
+              {myTickets.length > 0 && (
+                <div className="mt-5 space-y-3 border-t pt-4">
+                  {myTickets.map((t) => (
+                    <div key={t.id} className="rounded-lg border p-3 text-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-medium">{t.subject}</p>
+                        <span className="rounded-full bg-secondary px-2 py-0.5 text-xs">
+                          {
+                            { open: "Відкрито", in_progress: "В роботі", resolved: "Вирішено" }[
+                              t.status
+                            ]
+                          }
+                        </span>
+                      </div>
+                      <div className="mt-2 space-y-2">
+                        {t.messages.map((m, idx) => (
+                          <div
+                            key={idx}
+                            className={`rounded-md px-3 py-2 text-xs ${m.from === "support" ? "bg-accent" : "bg-muted"}`}
+                          >
+                            <p className="font-semibold">
+                              {m.from === "support" ? "Підтримка" : "Ви"} · {fmtDateTime(m.at)}
+                            </p>
+                            <p className="mt-0.5 whitespace-pre-wrap">{m.text}</p>
+                          </div>
+                        ))}
+                      </div>
+                      {t.status !== "resolved" && (
+                        <form
+                          className="mt-2 flex gap-2"
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const text = (ticketReply[t.id] ?? "").trim();
+                            if (!text) return;
+                            replyUserTicket(t.id, text);
+                            setTicketReply((prev) => ({ ...prev, [t.id]: "" }));
+                            toast.success("Повідомлення додано");
+                          }}
+                        >
+                          <input
+                            aria-label={`Відповідь у тікет ${t.id}`}
+                            className={inputClass}
+                            value={ticketReply[t.id] ?? ""}
+                            onChange={(e) =>
+                              setTicketReply((prev) => ({ ...prev, [t.id]: e.target.value }))
+                            }
+                            placeholder="Додати уточнення…"
+                          />
+                          <Button
+                            type="submit"
+                            size="sm"
+                            variant="outline"
+                            disabled={!(ticketReply[t.id] ?? "").trim()}
+                          >
+                            Відповісти
+                          </Button>
+                        </form>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </Panel>
+          </div>
+          <div className="space-y-4">
+            <div className="flex items-center gap-3 rounded-xl border bg-card p-4">
+              <Avatar name={user?.name ?? "Гість"} className="size-12 text-sm" />
+              <div className="min-w-0">
+                <p className="truncate font-semibold">{user?.name}</p>
+                <p className="text-xs text-muted-foreground">з {fmtDate(user?.joinedAt ?? "")}</p>
+              </div>
+            </div>
+            <Link
+              to="/trips"
+              className="flex items-center gap-3 rounded-xl border bg-card p-4 transition-colors hover:bg-accent/50"
+            >
+              <CalendarCheck className="size-5 text-primary" />
+              <span className="flex-1 text-sm font-medium">Бронювання</span>
+              <span className="tabular font-display text-lg font-semibold">{trips.length}</span>
+            </Link>
+            <Link
+              to="/favorites"
+              className="flex items-center gap-3 rounded-xl border bg-card p-4 transition-colors hover:bg-accent/50"
+            >
+              <Heart className="size-5 text-primary" />
+              <span className="flex-1 text-sm font-medium">Обране</span>
+              <span className="tabular font-display text-lg font-semibold">
+                {app.favorites.length}
+              </span>
+            </Link>
+            {session.dbSeeded === false && (
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={() =>
+                  setAction({
+                    title: "Скинути локальний кеш?",
+                    description:
+                      "Локальні зміни в цьому браузері буде повернуто до початкових демо-даних.",
+                    confirmLabel: "Скинути",
+                    destructive: true,
+                    onConfirm: () => {
+                      resetDemo();
+                      toast.success("Локальні дані відновлено");
+                    },
+                  })
+                }
+              >
+                <RotateCcw /> Скинути локальні дані
+              </Button>
+            )}
+          </div>
+        </div>
+      </TravelerOnly>
+      <ConfirmDialog action={action} onClose={() => setAction(null)} />
+    </TravelShell>
+  );
+}
+
+const ROLE_CARDS: {
+  role: Role;
+  to: "/" | "/host" | "/control";
+  icon: typeof Compass;
+  product: string;
+  text: string;
+}[] = [
+  {
+    role: "traveler",
+    to: "/",
+    icon: Compass,
+    product: "ROVVELA TRAVEL",
+    text: "Карта, пошук, обране, бронювання та профіль.",
+  },
+  {
+    role: "host",
+    to: "/host",
+    icon: KeyRound,
+    product: "ROVVELA HOST",
+    text: "Кабінет власника: об'єкти, календар, доходи, додавання житла.",
+  },
+  {
+    role: "admin",
+    to: "/control",
+    icon: ShieldCheck,
+    product: "ROVVELA CONTROL",
+    text: "Панель керування: модерація, користувачі, платежі, аналітика.",
+  },
+];
+
+type AuthMode = "login" | "register" | "reset";
+
+export function LoginPage() {
+  const app = useApp();
+  const session = useAuthSession();
+  const navigate = useNavigate();
+  const [busy, setBusy] = useState(false);
+  const [mode, setMode] = useState<AuthMode>("login");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
+  const [legalAgreed, setLegalAgreed] = useState(false);
+  const [resetSentTo, setResetSentTo] = useState("");
+
+  const visibleCards = ROLE_CARDS.filter((c) => (c.role === "admin" ? session.isAdmin : true));
+
+  const handleGoogleLogin = () => {
+    setBusy(true);
+    void loginWithGoogle()
+      .then(() => {
+        try {
+          acceptLegalDocuments(CURRENT_LEGAL_VERSION);
+        } catch {
+          /* ignore if unverified */
+        }
+        toast.success("Успішний вхід через Google");
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти"))
+      .finally(() => setBusy(false));
+  };
+
+  const handleEmailLogin = (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    void loginWithEmailAccount(email, password)
+      .then(() => {
+        setPassword("");
+        toast.success("Вхід виконано успішно");
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти"))
+      .finally(() => setBusy(false));
+  };
+
+  const handleEmailRegister = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!legalAgreed) {
+      toast.error("Погодьтеся з Угодою користувача та Політикою конфіденційності");
+      return;
+    }
+    if (password !== confirmPassword) {
+      toast.error("Паролі не співпадають");
+      return;
+    }
+    setBusy(true);
+    void registerWithEmailAccount(name, email, password)
+      .then(({ verificationSent }) => {
+        setPassword("");
+        setConfirmPassword("");
+        toast.success(
+          verificationSent
+            ? "Акаунт створено! Перевірте пошту для підтвердження."
+            : "Акаунт створено! Натисніть «Надіслати лист повторно», щоб підтвердити пошту.",
+        );
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Помилка реєстрації"))
+      .finally(() => setBusy(false));
+  };
+
+  const handlePasswordReset = (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    void sendResetPasswordEmail(email)
+      .then(() => {
+        setResetSentTo(email.trim());
+        toast.success("Інструкцію для скидання пароля надіслано на пошту");
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Помилка відновлення"))
+      .finally(() => setBusy(false));
+  };
+
+  return (
+    <TravelShell>
+      <div className="mx-auto max-w-3xl py-4">
+        <DemoTag>Supabase Auth</DemoTag>
+        <h1 className="mt-3 text-3xl font-semibold">
+          {session.uid
+            ? session.emailVerified
+              ? "Робочий простір ROVVELA"
+              : "Підтвердження електронної пошти"
+            : mode === "register"
+              ? "Реєстрація в ROVVELA NEXT"
+              : mode === "reset"
+                ? "Відновлення пароля"
+                : "Увійдіть у ROVVELA NEXT"}
+        </h1>
+        <p className="mt-2 max-w-xl text-muted-foreground">
+          {session.uid
+            ? session.emailVerified
+              ? `Ви авторизовані як ${session.displayName ?? session.email}. Оберіть інтерфейс для роботи.`
+              : `Акаунт ${session.email} створено. Завершіть підтвердження пошти для доступу до бронювань та кабінету.`
+            : "Увійдіть за електронною поштою або через Google. Після підтвердження ви зможете бронювати житло або керувати власними об'єктами."}
+        </p>
+
+        {!session.uid ? (
+          <div className="mt-6 rounded-xl border bg-card p-5 shadow-(--shadow-card) sm:p-6">
+            <div className="mb-5 flex flex-wrap gap-2 border-b pb-4">
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === "login" ? "default" : "outline"}
+                onClick={() => {
+                  setMode("login");
+                  setResetSentTo("");
+                }}
+              >
+                <LogIn /> Вхід
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === "register" ? "default" : "outline"}
+                onClick={() => {
+                  setMode("register");
+                  setResetSentTo("");
+                }}
+              >
+                <UserPlus /> Реєстрація
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={mode === "reset" ? "default" : "outline"}
+                onClick={() => {
+                  setMode("reset");
+                  setResetSentTo("");
+                }}
+              >
+                <KeyRound /> Відновити пароль
+              </Button>
+            </div>
+
+            {mode === "login" && (
+              <form className="space-y-4" onSubmit={handleEmailLogin}>
+                <Field label="Електронна пошта">
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className={inputClass}
+                  />
+                </Field>
+                <Field label="Пароль">
+                  <input
+                    type="password"
+                    required
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Ваш пароль"
+                    className={inputClass}
+                  />
+                </Field>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button type="submit" disabled={busy}>
+                    <Mail /> {busy ? "Входимо…" : "Увійти за email"}
+                  </Button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode("reset");
+                      setResetSentTo("");
+                    }}
+                    className="text-sm font-medium text-primary hover:underline"
+                  >
+                    Забули пароль?
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {mode === "register" && (
+              <form className="space-y-4" onSubmit={handleEmailRegister}>
+                <Field label="Ім'я та прізвище">
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={120}
+                    autoComplete="name"
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Олена Коваленко"
+                    className={inputClass}
+                  />
+                </Field>
+                <Field label="Електронна пошта">
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className={inputClass}
+                  />
+                </Field>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <Field label="Пароль (мін. 8 символів)">
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      placeholder="Щонайменше 8 символів"
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field label="Підтвердження пароля">
+                    <input
+                      type="password"
+                      required
+                      minLength={8}
+                      autoComplete="new-password"
+                      value={confirmPassword}
+                      onChange={(e) => setConfirmPassword(e.target.value)}
+                      placeholder="Повторіть пароль"
+                      className={inputClass}
+                    />
+                  </Field>
+                </div>
+                <label className="flex items-start gap-2.5 rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={legalAgreed}
+                    onChange={(e) => setLegalAgreed(e.target.checked)}
+                    className="mt-0.5 size-4 rounded border-input accent-primary"
+                  />
+                  <span>
+                    Я погоджуюся з{" "}
+                    <Link
+                      to="/legal/$slug"
+                      params={{ slug: "terms" }}
+                      className="font-medium text-foreground underline"
+                    >
+                      Угодою користувача
+                    </Link>
+                    ,{" "}
+                    <Link
+                      to="/legal/$slug"
+                      params={{ slug: "privacy" }}
+                      className="font-medium text-foreground underline"
+                    >
+                      Політикою конфіденційності
+                    </Link>{" "}
+                    та{" "}
+                    <Link
+                      to="/legal/$slug"
+                      params={{ slug: "personal-data" }}
+                      className="font-medium text-foreground underline"
+                    >
+                      Політикою обробки персональних даних
+                    </Link>{" "}
+                    ROVVELA.
+                  </span>
+                </label>
+                <Button type="submit" disabled={busy}>
+                  <UserPlus /> {busy ? "Створюємо акаунт…" : "Зареєструватися"}
+                </Button>
+              </form>
+            )}
+
+            {mode === "reset" && (
+              <form className="space-y-4" onSubmit={handlePasswordReset}>
+                <Field label="Електронна пошта облікового запису">
+                  <input
+                    type="email"
+                    required
+                    autoComplete="email"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="name@example.com"
+                    className={inputClass}
+                  />
+                </Field>
+                {resetSentTo && (
+                  <p className="rounded-lg border border-success/40 bg-success/10 px-3 py-2 text-sm">
+                    Лист для скидання пароля надіслано на{" "}
+                    <span className="font-medium">{resetSentTo}</span>. Перевірте поштову скриньку.
+                  </p>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <Button type="submit" disabled={busy}>
+                    <KeyRound /> {busy ? "Надсилаємо…" : "Надіслати лист для скидання"}
+                  </Button>
+                  <Button type="button" variant="outline" onClick={() => setMode("login")}>
+                    Повернутися до входу
+                  </Button>
+                </div>
+              </form>
+            )}
+
+            <div className="my-5 flex items-center gap-3">
+              <span className="h-px flex-1 bg-border" />
+              <span className="text-xs uppercase tracking-widest text-muted-foreground">або</span>
+              <span className="h-px flex-1 bg-border" />
+            </div>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              disabled={busy}
+              className="h-auto min-h-10 w-full max-w-full whitespace-normal px-4 py-2.5 text-center sm:w-auto sm:px-8"
+              onClick={handleGoogleLogin}
+            >
+              <LogIn className="shrink-0" />{" "}
+              {busy ? "Авторизація…" : "Увійти або зареєструватися через Google"}
+            </Button>
+          </div>
+        ) : !session.emailVerified ? (
+          <EmailVerificationCard />
+        ) : (
+          <>
+            {session.isAdmin && session.dbSeeded === false && (
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ember/50 bg-ember/10 p-4 text-sm">
+                <div>
+                  <p className="font-semibold">Первинне наповнення бази даних</p>
+                  <p className="text-xs text-muted-foreground">
+                    Перенесіть 42 демонстраційні об'єкти у Supabase PostgreSQL.
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  disabled={busy || session.syncing}
+                  onClick={() => {
+                    setBusy(true);
+                    void seedDatabase()
+                      .then(() => toast.success("Демо-дані імпортовано у Supabase"))
+                      .catch((err) =>
+                        toast.error(err instanceof Error ? err.message : "Помилка імпорту"),
+                      )
+                      .finally(() => setBusy(false));
+                  }}
+                >
+                  <Database />{" "}
+                  {busy || session.syncing ? "Імпортуємо…" : "Імпортувати демо-дані в Supabase"}
+                </Button>
+              </div>
+            )}
+
+            <div
+              className={`mt-6 grid gap-3 ${visibleCards.length === 3 ? "sm:grid-cols-3" : "sm:grid-cols-2"}`}
+            >
+              {visibleCards.map(({ role, to, icon: Icon, product, text }) => (
+                <button
+                  key={role}
+                  type="button"
+                  onClick={() => {
+                    setRole(role);
+                    void navigate({ to });
+                  }}
+                  className={`group animate-rise rounded-xl border bg-card p-5 text-left shadow-(--shadow-card) transition-all hover:-translate-y-0.5 hover:shadow-(--shadow-float) ${app.role === role ? "border-primary" : ""}`}
+                >
+                  <span className="grid size-10 place-items-center rounded-lg bg-forest-deep text-ember">
+                    <Icon className="size-5" />
+                  </span>
+                  <p className="mt-4 text-[10px] font-semibold tracking-[0.2em] text-muted-foreground">
+                    {product}
+                  </p>
+                  <p className="mt-1 font-display text-lg font-semibold">{ROLE_LABELS[role]}</p>
+                  <p className="mt-1.5 text-sm text-muted-foreground">{text}</p>
+                  <span className="mt-4 inline-block text-sm font-medium text-primary group-hover:underline">
+                    Відкрити →
+                  </span>
+                </button>
+              ))}
+            </div>
+
+            <div className="mt-5">
+              <Button
+                variant="outline"
+                onClick={() =>
+                  void logoutAccount().then(() => {
+                    toast.success("Ви вийшли з акаунта");
+                  })
+                }
+              >
+                <LogOut /> Вийти з акаунта
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    </TravelShell>
+  );
+}

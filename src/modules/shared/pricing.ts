@@ -1,0 +1,492 @@
+import { addDays, nightsBetween, toISODate } from "./format";
+import type {
+  Booking,
+  Cancellation,
+  CategoryId,
+  Listing,
+  Payment,
+  PayoutRequest,
+  Settings,
+} from "./types";
+
+export const DEFAULT_COMMISSION_PCT = 10;
+export const DEFAULT_PROVIDER_FEE_PCT = 2;
+
+export interface PriceBreakdown {
+  nights: number;
+  base: number;
+  extraGuests: number;
+  total: number;
+  /** Effective commission rate (%) applied to this booking */
+  commissionPct: number;
+  /** platform commission, taken out of the total (not added on top) */
+  commission: number;
+  /** Acquiring / payment provider fee rate (%) */
+  providerFeePct: number;
+  /** Acquiring / payment provider fee amount */
+  providerFee: number;
+  /** Host net payout amount (total - commission) */
+  payout: number;
+  /** Net platform revenue after payment provider fee (commission - providerFee) */
+  netPlatformRevenue: number;
+}
+
+export interface RefundQuote {
+  cancellation: Cancellation;
+  daysUntilCheckIn: number;
+  refundPercent: number;
+  refundAmount: number;
+  retainedAmount: number;
+  reason: string;
+}
+
+export interface HostFinancialSummary {
+  grossTurnover: number;
+  platformCommission: number;
+  hostNetEarned: number;
+  availableBalance: number;
+  pendingBalance: number;
+  requestedPayouts: number;
+  paidOutTotal: number;
+  refundedTotal: number;
+  cancelledCount: number;
+}
+
+export interface ControlFinancialMetrics {
+  totalPaymentsGross: number;
+  successfulPaymentsCount: number;
+  failedPaymentsCount: number;
+  platformCommission: number;
+  providerFees: number;
+  owedToHosts: number;
+  paidOutToHosts: number;
+  pendingPayouts: number;
+  refundsTotal: number;
+  netPlatformResult: number;
+}
+
+export interface FinancialFilterParams {
+  fromDate?: string;
+  toDate?: string;
+  hostId?: string;
+  bookingId?: string;
+  status?: string;
+}
+
+type Priced = Pick<Listing, "price" | "seasonal" | "includedGuests" | "extraGuestFee">;
+
+/**
+ * Resolves effective ROVELA commission percentage with strict precedence:
+ * 1. Listing-specific override (`listing.commissionOverridePct`)
+ * 2. Category override (`settings.categoryCommissions[listing.category]`)
+ * 3. Platform-wide setting (`settings.commissionPct`)
+ * 4. Fallback default (10%)
+ */
+export function resolveEffectiveCommissionPct(
+  settings?: Pick<Settings, "commissionPct" | "categoryCommissions"> | null,
+  listing?: Pick<Listing, "category" | "commissionOverridePct"> | null,
+): number {
+  if (
+    listing &&
+    typeof listing.commissionOverridePct === "number" &&
+    Number.isFinite(listing.commissionOverridePct)
+  ) {
+    return clampPercent(listing.commissionOverridePct, 0, 50);
+  }
+  const catRate =
+    listing?.category && settings?.categoryCommissions
+      ? settings.categoryCommissions[listing.category]
+      : undefined;
+  if (typeof catRate === "number" && Number.isFinite(catRate)) {
+    return clampPercent(catRate, 0, 50);
+  }
+  if (settings && typeof settings.commissionPct === "number" && Number.isFinite(settings.commissionPct)) {
+    return clampPercent(settings.commissionPct, 0, 50);
+  }
+  return DEFAULT_COMMISSION_PCT;
+}
+
+export function resolveProviderFeePct(
+  settings?: Pick<Settings, "providerFeePct"> | null,
+): number {
+  if (settings && typeof settings.providerFeePct === "number" && Number.isFinite(settings.providerFeePct)) {
+    return clampPercent(settings.providerFeePct, 0, 15);
+  }
+  return DEFAULT_PROVIDER_FEE_PCT;
+}
+
+function clampPercent(value: number, min: number, max: number): number {
+  const clamped = Math.min(max, Math.max(min, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+/** Nightly price for a date: a seasonal price wins over the base price. */
+export function priceForDate(listing: Pick<Listing, "price" | "seasonal">, date: string): number {
+  const season = listing.seasonal.find((s) => s.from <= date && date <= s.to);
+  return season ? season.price : listing.price;
+}
+
+export function calcFinancialBreakdown(
+  total: number,
+  commissionPct = DEFAULT_COMMISSION_PCT,
+  providerFeePct = DEFAULT_PROVIDER_FEE_PCT,
+): {
+  total: number;
+  commissionPct: number;
+  commission: number;
+  providerFeePct: number;
+  providerFee: number;
+  payout: number;
+  netPlatformRevenue: number;
+} {
+  const safeTotal = Math.max(0, Math.round(total));
+  const safeCommPct = clampPercent(commissionPct, 0, 50);
+  const safeProviderPct = clampPercent(providerFeePct, 0, 15);
+  const commission = Math.round((safeTotal * safeCommPct) / 100);
+  const providerFee = Math.round((safeTotal * safeProviderPct) / 100);
+  const payout = Math.max(0, safeTotal - commission);
+  const netPlatformRevenue = commission - providerFee;
+  return {
+    total: safeTotal,
+    commissionPct: safeCommPct,
+    commission,
+    providerFeePct: safeProviderPct,
+    providerFee,
+    payout,
+    netPlatformRevenue,
+  };
+}
+
+export function calcPrice(
+  listing: Priced,
+  from: string,
+  to: string,
+  guests: number,
+  commissionPct = DEFAULT_COMMISSION_PCT,
+  providerFeePct = DEFAULT_PROVIDER_FEE_PCT,
+): PriceBreakdown {
+  const nights = nightsBetween(from, to);
+  let base = 0;
+  for (let i = 0; i < nights; i++) base += priceForDate(listing, addDays(from, i));
+  const extra = Math.max(0, guests - listing.includedGuests);
+  const extraGuests = extra * listing.extraGuestFee * nights;
+  const total = base + extraGuests;
+  const fin = calcFinancialBreakdown(total, commissionPct, providerFeePct);
+  return {
+    nights,
+    base,
+    extraGuests,
+    ...fin,
+  };
+}
+
+/** Policy-based refund calculation used by both UI preview and server refund API. */
+export function calcRefundQuote(
+  total: number,
+  cancellation: Cancellation,
+  checkInDate: string,
+  nowDate = toISODate(new Date()),
+  initiator: "traveler" | "host" | "admin" = "traveler",
+): RefundQuote {
+  const daysUntilCheckIn = nightsBetween(nowDate, checkInDate);
+  if (initiator === "host" || initiator === "admin") {
+    return {
+      cancellation,
+      daysUntilCheckIn,
+      refundPercent: 100,
+      refundAmount: Math.max(0, Math.round(total)),
+      retainedAmount: 0,
+      reason: "Повне повернення (100%) при скасуванні з боку власника або адміністратора.",
+    };
+  }
+
+  let refundPercent = 0;
+  let reason = "";
+  if (cancellation === "flexible") {
+    if (daysUntilCheckIn >= 1) {
+      refundPercent = 100;
+      reason = "Гнучка політика: 100% повернення при скасуванні щонайменше за 1 добу до заїзду.";
+    } else {
+      refundPercent = 50;
+      reason = "Гнучка політика: 50% повернення у день заїзду.";
+    }
+  } else if (cancellation === "moderate") {
+    if (daysUntilCheckIn >= 5) {
+      refundPercent = 100;
+      reason = "Помірна політика: 100% повернення при скасуванні за 5+ діб до заїзду.";
+    } else if (daysUntilCheckIn >= 1) {
+      refundPercent = 50;
+      reason = "Помірна політика: 50% повернення за 1–4 доби до заїзду.";
+    } else {
+      refundPercent = 0;
+      reason = "Помірна політика: без повернення у день заїзду.";
+    }
+  } else {
+    if (daysUntilCheckIn >= 14) {
+      refundPercent = 100;
+      reason = "Сувора політика: 100% повернення при скасуванні за 14+ діб до заїзду.";
+    } else if (daysUntilCheckIn >= 7) {
+      refundPercent = 50;
+      reason = "Сувора політика: 50% повернення за 7–13 діб до заїзду.";
+    } else {
+      refundPercent = 0;
+      reason = "Сувора політика: без повернення менше ніж за 7 діб до заїзду.";
+    }
+  }
+
+  const refundAmount = Math.round((Math.max(0, total) * refundPercent) / 100);
+  return {
+    cancellation,
+    daysUntilCheckIn,
+    refundPercent,
+    refundAmount,
+    retainedAmount: Math.max(0, Math.round(total) - refundAmount),
+    reason,
+  };
+}
+
+/** Computes transparent host financial balances from real bookings, payments, and payout requests. */
+export function calcHostBalances(
+  hostBookings: Booking[],
+  hostPayments: Payment[],
+  hostPayoutRequests: PayoutRequest[],
+): HostFinancialSummary {
+  const paidBookingIds = new Set(
+    hostPayments
+      .filter((p) => p.type === "payment" && p.status === "success")
+      .map((p) => p.bookingId),
+  );
+  const refundByBooking = new Map<string, number>();
+  for (const p of hostPayments) {
+    if (p.type === "refund" && p.status !== "failed") {
+      refundByBooking.set(p.bookingId, (refundByBooking.get(p.bookingId) ?? 0) + p.amount);
+    }
+  }
+
+  let grossTurnover = 0;
+  let platformCommission = 0;
+  let completedNet = 0;
+  let pendingBalance = 0;
+  let cancelledCount = 0;
+
+  for (const b of hostBookings) {
+    if (b.status === "cancelled") {
+      cancelledCount += 1;
+    }
+    const isPaid =
+      b.paymentStatus === "paid" ||
+      b.paymentStatus === "partial_refund" ||
+      paidBookingIds.has(b.id);
+    const refundedForBooking = Math.max(
+      typeof b.refundAmount === "number" ? b.refundAmount : 0,
+      refundByBooking.get(b.id) ?? 0,
+    );
+
+    const isFullyRefunded =
+      b.paymentStatus === "refunded" || (refundedForBooking > 0 && refundedForBooking >= b.total);
+    if (isFullyRefunded) continue;
+
+    // Handle partial refunds proportionally: retained portion still splits commission & host share
+    if (b.status === "cancelled" || refundedForBooking > 0) {
+      if (!isPaid || refundedForBooking >= b.total) continue;
+      // If cancelled without partial retention recorded (legacy full cancel), skip
+      if (b.status === "cancelled" && refundedForBooking === 0 && b.paymentStatus !== "partial_refund") {
+        continue;
+      }
+      const retainedGross = Math.max(0, b.total - refundedForBooking);
+      const effCommPct = b.commissionPct ?? (b.total > 0 ? (b.commission / b.total) * 100 : DEFAULT_COMMISSION_PCT);
+      const retainedCommission = Math.round((retainedGross * effCommPct) / 100);
+      const retainedNet = Math.max(0, retainedGross - retainedCommission);
+      grossTurnover += retainedGross;
+      platformCommission += retainedCommission;
+      if (b.status === "completed" || b.status === "cancelled") {
+        completedNet += retainedNet;
+      } else {
+        pendingBalance += retainedNet;
+      }
+      continue;
+    }
+
+    if (b.status === "awaiting_payment") continue;
+
+    const net = Math.max(0, b.total - b.commission);
+    if (b.status === "completed") {
+      grossTurnover += b.total;
+      platformCommission += b.commission;
+      completedNet += net;
+    } else if (b.status === "confirmed" || isPaid) {
+      grossTurnover += b.total;
+      platformCommission += b.commission;
+      pendingBalance += net;
+    }
+  }
+
+  const requestedPayouts = hostPayoutRequests
+    .filter((r) => r.status === "requested" || r.status === "approved" || r.status === "processing")
+    .reduce((sum, r) => sum + r.amount, 0);
+
+  const paidOutTotal = hostPayoutRequests
+    .filter((r) => r.status === "paid")
+    .reduce((sum, r) => sum + r.amount, 0);
+
+  const refundedTotal = hostPayments
+    .filter((p) => p.type === "refund" && p.status !== "failed")
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const availableBalance = Math.max(0, completedNet - requestedPayouts - paidOutTotal);
+
+  return {
+    grossTurnover,
+    platformCommission,
+    hostNetEarned: completedNet + pendingBalance,
+    availableBalance,
+    pendingBalance,
+    requestedPayouts,
+    paidOutTotal,
+    refundedTotal,
+    cancelledCount,
+  };
+}
+
+/**
+ * Computes comprehensive financial KPIs for ROVELA CONTROL.
+ * Never counts gross booking volume as ROVELA net revenue:
+ * netPlatformResult = platformCommission - providerFees.
+ */
+export function calcControlFinancialMetrics(
+  bookings: Booking[],
+  payments: Payment[],
+  payoutRequests: PayoutRequest[],
+  providerFeePct = DEFAULT_PROVIDER_FEE_PCT,
+): ControlFinancialMetrics {
+  const bookingMap = new Map(bookings.map((b) => [b.id, b]));
+  const successfulPayments = payments.filter((p) => p.type === "payment" && p.status === "success");
+  const failedPayments = payments.filter((p) => p.type === "payment" && p.status === "failed");
+
+  const totalPaymentsGross = successfulPayments.reduce((sum, p) => sum + p.amount, 0);
+  const successfulPaymentsCount = successfulPayments.length;
+  const failedPaymentsCount =
+    failedPayments.length +
+    bookings.filter(
+      (b) =>
+        b.paymentStatus === "failed" &&
+        !failedPayments.some((p) => p.bookingId === b.id),
+    ).length;
+
+  const platformCommission = payments
+    .filter((p) => p.type === "commission" && p.status === "success")
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const providerFees = successfulPayments.reduce((sum, p) => {
+    const b = bookingMap.get(p.bookingId);
+    if (b && typeof b.providerFee === "number") {
+      return sum + b.providerFee;
+    }
+    return sum + Math.round((p.amount * providerFeePct) / 100);
+  }, 0);
+
+  const refundsTotal = payments
+    .filter((p) => p.type === "refund" && p.status !== "failed")
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const totalHostPayoutObligations = payments
+    .filter((p) => p.type === "payout" && p.status !== "failed")
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const paidOutRequests = payoutRequests
+    .filter((r) => r.status === "paid")
+    .reduce((sum, r) => sum + r.amount, 0);
+
+  const settledLedgerPayouts = payments
+    .filter((p) => p.type === "payout" && p.status === "success")
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const paidOutToHosts = Math.max(paidOutRequests, settledLedgerPayouts);
+
+  const pendingPayoutRequests = payoutRequests
+    .filter((r) => r.status === "requested" || r.status === "approved" || r.status === "processing")
+    .reduce((sum, r) => sum + r.amount, 0);
+
+  const pendingLedgerPayouts = payments
+    .filter((p) => p.type === "payout" && p.status === "pending")
+    .reduce((sum, p) => sum + p.amount, 0);
+
+  const owedToHosts = Math.max(0, totalHostPayoutObligations - paidOutRequests);
+  const pendingPayouts = Math.max(pendingPayoutRequests, pendingLedgerPayouts);
+  const netPlatformResult = platformCommission - providerFees;
+
+  return {
+    totalPaymentsGross,
+    successfulPaymentsCount,
+    failedPaymentsCount,
+    platformCommission,
+    providerFees,
+    owedToHosts,
+    paidOutToHosts,
+    pendingPayouts,
+    refundsTotal,
+    netPlatformResult,
+  };
+}
+
+/** Validates Ukrainian IBAN or 16-digit card + optional OKPO/RNOKPP + recipient name. */
+export function validatePayoutRequisites(input: {
+  method: "iban" | "card";
+  destination: string;
+  okpo?: string;
+  recipientName: string;
+}): string | null {
+  const dest = input.destination.replace(/\s+/g, "").toUpperCase();
+  const recipient = input.recipientName.trim();
+  const okpo = (input.okpo ?? "").replace(/\s+/g, "");
+
+  if (recipient.length < 3 || recipient.length > 120) {
+    return "Вкажіть повне ПІБ або назву ФОП отримувача (від 3 символів).";
+  }
+
+  if (input.method === "iban") {
+    if (!/^UA\d{27}$/.test(dest)) {
+      return "Некоректний формат IBAN України: має починатися з UA та містити 29 символів (UA + 27 цифр).";
+    }
+    if (okpo && !/^\d{8}$|^\d{10}$/.test(okpo)) {
+      return "ЄДРПОУ / РНОКПП (ІПН) має містити 8 або 10 цифр.";
+    }
+  } else {
+    const digits = dest.replace(/\D/g, "");
+    if (digits.length !== 16) {
+      return "Номер банківської картки має містити рівно 16 цифр.";
+    }
+  }
+  return null;
+}
+
+/** Safe CSV cell encoder neutralizing spreadsheet formula injection (=, +, -, @, tab, CR). */
+function escapeCsvCell(value: string | number | boolean | null | undefined): string {
+  const raw = value === null || value === undefined ? "" : String(value);
+  const neutralized = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  if (/[",\r\n;]/.test(neutralized)) {
+    return `"${neutralized.replace(/"/g, '""')}"`;
+  }
+  return neutralized;
+}
+
+/** Builds a UTF-8 BOM CSV string ready for Excel with Ukrainian headers. */
+export function buildFinancialReportCsv(
+  headers: string[],
+  rows: Array<Array<string | number | boolean | null | undefined>>,
+): string {
+  const lines = [
+    headers.map(escapeCsvCell).join(","),
+    ...rows.map((row) => row.map(escapeCsvCell).join(",")),
+  ];
+  return `\uFEFF${lines.join("\r\n")}`;
+}
+
+/** True when any night of the stay falls on a date the owner closed. */
+export function hasBlockedNight(blocked: string[], from: string, to: string): boolean {
+  const nights = nightsBetween(from, to);
+  for (let i = 0; i < nights; i++) if (blocked.includes(addDays(from, i))) return true;
+  return false;
+}
+
+export type CategoryCommissionMap = Partial<Record<CategoryId, number>>;
