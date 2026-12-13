@@ -77,7 +77,14 @@ let runtimeFetchPromise: Promise<void> | null = null;
 let browserClient: SupabaseClient | null = null;
 let browserClientCacheKey = "";
 let cachedProviderAvailability: AuthProviderAvailability | null = null;
+let cachedProviderAvailabilityAt = 0;
 let providerFetchPromise: Promise<AuthProviderAvailability> | null = null;
+const PROVIDER_AVAILABILITY_TTL_MS = 30_000;
+
+export function clearAuthProviderAvailabilityCache(): void {
+  cachedProviderAvailability = null;
+  cachedProviderAvailabilityAt = 0;
+}
 
 function isValidPublicSupabaseUrl(url: string): boolean {
   return Boolean(
@@ -168,9 +175,21 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
 export function toAuthUser(user: SupaUser | null | undefined): SupabaseAuthUser | null {
   if (!user) return null;
   const meta = (user.user_metadata ?? {}) as Record<string, unknown>;
+  const appMeta = (user.app_metadata ?? {}) as Record<string, unknown>;
+  const givenName =
+    (typeof meta["given_name"] === "string" && meta["given_name"].trim()) ||
+    (typeof meta["first_name"] === "string" && meta["first_name"].trim()) ||
+    "";
+  const familyName =
+    (typeof meta["family_name"] === "string" && meta["family_name"].trim()) ||
+    (typeof meta["last_name"] === "string" && meta["last_name"].trim()) ||
+    "";
+  const combinedName = [givenName, familyName].filter(Boolean).join(" ").trim();
+
   const displayName =
     (typeof meta["full_name"] === "string" && meta["full_name"].trim()) ||
     (typeof meta["name"] === "string" && meta["name"].trim()) ||
+    combinedName ||
     (user.email ? user.email.split("@")[0] ?? null : null);
   const photoURL =
     (typeof meta["avatar_url"] === "string" && meta["avatar_url"].trim()) ||
@@ -180,10 +199,16 @@ export function toAuthUser(user: SupaUser | null | undefined): SupabaseAuthUser 
   const requestedRole: SelfRegistrableRole =
     meta["requested_role"] === "host" ? "host" : "traveler";
 
+  const primaryProvider = typeof appMeta["provider"] === "string" ? appMeta["provider"].toLowerCase() : "";
+  const isOAuthProvider =
+    primaryProvider === "google" ||
+    primaryProvider === "apple" ||
+    primaryProvider === "facebook";
+
   return {
     uid: user.id,
     email: user.email ?? null,
-    emailVerified: Boolean(user.email_confirmed_at || user.confirmed_at),
+    emailVerified: Boolean(user.email_confirmed_at || user.confirmed_at || isOAuthProvider),
     displayName,
     photoURL,
     requestedRole,
@@ -228,8 +253,17 @@ export function formatAuthError(err: unknown): string {
   if (lower.includes("rate limit") || lower.includes("too many requests")) {
     return "Забагато спроб. Зачекайте кілька хвилин і спробуйте знову.";
   }
-  if (lower.includes("provider is not enabled")) {
-    return "Обраний спосіб входу ще не активовано у налаштуваннях Supabase Authentication.";
+  if (lower.includes("provider is not enabled") || lower.includes("unsupported provider")) {
+    return "Обраний спосіб входу ще не активовано у налаштуваннях Supabase Authentication (перевірте Client ID / Secret та збережіть провайдер).";
+  }
+  if (lower.includes("redirect_uri_mismatch")) {
+    return "Невірний Redirect URI в налаштуваннях OAuth-провайдера. Перевірте callback URL Supabase Auth.";
+  }
+  if (lower.includes("invalid_client") || lower.includes("unauthorized_client")) {
+    return "Помилка OAuth Client ID або Client Secret у налаштуваннях Supabase Authentication.";
+  }
+  if (lower.includes("identity_already_exists") || lower.includes("account_exists_with_different_credential")) {
+    return "Обліковий запис із цією поштою вже існує. Увійдіть попереднім способом.";
   }
   if (lower.includes("access_denied") || lower.includes("cancel")) {
     return "Авторизацію скасовано користувачем.";
@@ -245,12 +279,15 @@ export function formatAuthError(err: unknown): string {
 
 /**
  * Queries Supabase Auth public /auth/v1/settings endpoint to detect which OAuth providers
- * are actually enabled and configured (never shows an unconfigured provider as active).
+ * are enabled and configured in the connected Supabase project.
  */
 export async function fetchAuthProviderAvailability(
   forceRefresh = false,
 ): Promise<AuthProviderAvailability> {
-  if (!forceRefresh && cachedProviderAvailability) {
+  const cacheFresh =
+    Boolean(cachedProviderAvailability) &&
+    Date.now() - cachedProviderAvailabilityAt < PROVIDER_AVAILABILITY_TTL_MS;
+  if (!forceRefresh && cacheFresh && cachedProviderAvailability) {
     return cachedProviderAvailability;
   }
   const fallback: AuthProviderAvailability = {
@@ -260,7 +297,10 @@ export async function fetchAuthProviderAvailability(
     facebook: false,
     loaded: false,
   };
-  if (typeof window === "undefined" || import.meta.env.MODE === "test") {
+  if (typeof window === "undefined") {
+    return fallback;
+  }
+  if (import.meta.env.MODE === "test" && !forceRefresh) {
     return fallback;
   }
   await ensurePublicSupabaseConfigLoaded();
@@ -285,6 +325,7 @@ export async function fetchAuthProviderAvailability(
           loaded: true,
         };
         cachedProviderAvailability = result;
+        cachedProviderAvailabilityAt = Date.now();
         return result;
       })
       .catch(() => fallback)
@@ -525,28 +566,44 @@ export async function completeAuthCallback(): Promise<AuthCallbackResult> {
   }
 }
 
+function buildProviderNotEnabledMessage(provider: OAuthProviderId): string {
+  if (provider === "google") {
+    return "Вхід через Google ще не активовано в підключеному проєкті Supabase (Authentication → Sign In / Providers → Google: увімкніть провайдер, вкажіть Client ID і Client Secret та натисніть Save).";
+  }
+  if (provider === "apple") {
+    return "Вхід через Apple ще не активовано в підключеному проєкті Supabase (Authentication → Sign In / Providers → Apple: увімкніть провайдер, вкажіть Services ID і Secret Key та натисніть Save).";
+  }
+  return "Вхід через Facebook ще не активовано в підключеному проєкті Supabase (Authentication → Sign In / Providers → Facebook: увімкніть провайдер, вкажіть App ID і App Secret та натисніть Save).";
+}
+
 export async function signInWithOAuthProvider(
   provider: OAuthProviderId,
   options?: { requestedRole?: SelfRegistrableRole },
 ): Promise<void> {
-  const availability = await fetchAuthProviderAvailability();
-  if (availability.loaded && !availability[provider]) {
-    const label =
-      provider === "google" ? "Google" : provider === "apple" ? "Apple" : "Facebook";
-    throw new Error(
-      `Вхід через ${label} ще не активовано у налаштуваннях Supabase Authentication.`,
-    );
-  }
   const client = await requireClient();
-  savePendingOAuthRole(options?.requestedRole ? sanitizeRegistrableRole(options.requestedRole) : null);
+  // Always perform a fresh live check against Supabase /auth/v1/settings (no stale cache)
+  // so enabling a provider in Supabase works immediately without reloading the page.
+  const availability = await fetchAuthProviderAvailability(true);
+  if (availability.loaded && !availability[provider]) {
+    throw new Error(buildProviderNotEnabledMessage(provider));
+  }
+
+  savePendingOAuthRole(
+    options?.requestedRole ? sanitizeRegistrableRole(options.requestedRole) : null,
+  );
   const redirectTo = getAuthRedirectUrl("/auth/callback");
+  const providerOptions =
+    provider === "google"
+      ? { queryParams: { access_type: "offline", prompt: "select_account" } }
+      : provider === "apple"
+        ? { scopes: "name email" }
+        : { scopes: "email,public_profile" };
+
   const { error } = await client.auth.signInWithOAuth({
     provider,
     options: {
       ...(redirectTo ? { redirectTo } : {}),
-      ...(provider === "google"
-        ? { queryParams: { access_type: "offline", prompt: "select_account" } }
-        : {}),
+      ...providerOptions,
     },
   });
   if (error) {

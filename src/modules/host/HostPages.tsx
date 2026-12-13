@@ -1,11 +1,35 @@
 import { Link, useNavigate } from "@tanstack/react-router";
-import { CalendarCheck, Eye, Home, LifeBuoy, Plus, Star, Trash2, Wallet } from "lucide-react";
-import { useEffect, useState } from "react";
+import {
+  CalendarCheck,
+  CalendarOff,
+  Eye,
+  Home,
+  Info,
+  LifeBuoy,
+  Plus,
+  Star,
+  Trash2,
+  Wallet,
+} from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
+import {
+  expandInclusiveDates,
+  getMonthDates,
+  getMultiMonthDates,
+} from "../shared/booking-rules";
 import { STATUS_LABELS } from "../shared/catalog";
-import { addDays, fmtDate, fmtDateTime, MONTHS_FULL, money, shortMoney } from "../shared/format";
-import { calcHostBalances } from "../shared/pricing";
+import {
+  addDays,
+  fmtDate,
+  fmtDateTime,
+  MONTHS_FULL,
+  money,
+  shortMoney,
+  toISODate,
+} from "../shared/format";
+import { calcHostBalances, priceForDate } from "../shared/pricing";
 import {
   cancelBookingWithPolicyRefund,
   createTicket,
@@ -18,16 +42,20 @@ import {
   isHostOfRecord,
   isOwnerOfListing,
   markThreadRead,
+  rejectBooking,
   replyReview,
   replyUserTicket,
   requestHostPayout,
   saveHostPayoutSettings,
   sendThreadMessage,
+  setBasePrice,
+  setBlockedDatesBatch,
   setBookingStatus,
   setMinNights,
   setSeasonal,
   toggleBlockedDate,
   updateProfile,
+  upsertSeasonalPrice,
   useApp,
   useAuthSession,
   useBookingLocks,
@@ -41,7 +69,8 @@ import type {
 import { TrendChart } from "../shared/ui/charts";
 import { ConfirmDialog, type PendingAction } from "../shared/ui/confirm";
 import { DataTable, selectClass } from "../shared/ui/data-table";
-import { DateGrid } from "../shared/ui/date-grid";
+import { DateGrid, type BookedDayMeta } from "../shared/ui/date-grid";
+import { NotificationsPanel } from "../shared/ui/notifications-panel";
 import {
   BookingStatusPill,
   Empty,
@@ -74,7 +103,7 @@ export function HostOverview() {
 
   const byMonth = new Map<string, { bookings: number; net: number }>();
   for (const b of bookings) {
-    if (b.status === "cancelled") continue;
+    if (b.status === "cancelled" || b.status === "rejected") continue;
     const key = b.from.slice(0, 7);
     const cur = byMonth.get(key) ?? { bookings: 0, net: 0 };
     cur.bookings += 1;
@@ -167,6 +196,9 @@ export function HostOverview() {
             )}
           </div>
         </Panel>
+      </div>
+      <div className="mt-5">
+        <NotificationsPanel role="host" title="Останні сповіщення власника" maxItems={5} />
       </div>
       <div className="mt-5">
         <PageHeader title="Найближчі заїзди" />
@@ -372,8 +404,9 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
             label: "Статус",
             get: (b) => b.status,
             options: [
-              { value: "pending", label: "Очікує" },
+              { value: "pending", label: "Очікує підтвердження" },
               { value: "confirmed", label: "Підтверджено" },
+              { value: "rejected", label: "Відхилено" },
               { value: "completed", label: "Завершено" },
               { value: "cancelled", label: "Скасовано" },
             ],
@@ -390,19 +423,32 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
                 <p className="text-xs text-muted-foreground">
                   {app.listings.find((l) => l.id === b.listingId)?.title}
                 </p>
+                {(b.rejectionReason || b.refundReason) && (
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Причина: {b.rejectionReason ?? b.refundReason}
+                  </p>
+                )}
               </div>
             ),
           },
           {
             key: "guest",
             header: "Гість",
-            cell: (b) => (
-              <span>
-                {app.users.find(
-                  (u) => u.id === b.travelerId || (b.travelerUid && u.uid === b.travelerUid),
-                )?.name ?? "Гість"}
-              </span>
-            ),
+            cell: (b) => {
+              const guest = app.users.find(
+                (u) => u.id === b.travelerId || (b.travelerUid && u.uid === b.travelerUid),
+              );
+              return (
+                <div>
+                  <p className="font-medium">{guest?.name ?? "Гість"}</p>
+                  {(guest?.email || guest?.phone) && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {[guest?.phone, guest?.email].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
+                </div>
+              );
+            },
             wide: true,
           },
           {
@@ -419,24 +465,25 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
           },
           {
             key: "total",
-            header: "Сума / Оплата",
+            header: "Сума / Статус оплати",
             sort: (b) => b.total,
             cell: (b) => (
               <div>
                 <p className="font-medium tabular">{money(b.total, b.currency)}</p>
-                {b.paymentStatus && (
-                  <p className="text-[11px] text-muted-foreground">
-                    {b.paymentStatus === "paid"
-                      ? b.paymentMode === "test"
-                        ? "Оплачено (Тест)"
-                        : "Оплачено"
-                      : b.paymentStatus === "refunded"
-                        ? "Повернено"
-                        : b.paymentStatus === "failed"
-                          ? "Помилка оплати"
-                          : "Очікує оплату"}
-                  </p>
-                )}
+                {b.paymentStatus &&
+                  (b.paymentStatus !== "unpaid" || b.status === "awaiting_payment") && (
+                    <p className="text-[11px] text-muted-foreground">
+                      {b.paymentStatus === "paid"
+                        ? b.paymentMode === "test"
+                          ? "Оплачено (Тест)"
+                          : "Оплачено"
+                        : b.paymentStatus === "refunded"
+                          ? "Повернено"
+                          : b.paymentStatus === "failed"
+                            ? "Помилка оплати"
+                            : "Очікує оплату"}
+                    </p>
+                  )}
               </div>
             ),
           },
@@ -446,13 +493,13 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
             header: "",
             cell: (b) =>
               b.status === "pending" ? (
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   <Button
                     size="sm"
                     onClick={() =>
                       setAction({
                         title: "Підтвердити бронювання?",
-                        description: `${b.id} — дати буде заблоковано від подвійного бронювання`,
+                        description: `${b.id} (${fmtDate(b.from, false)} – ${fmtDate(b.to, false)}) — дати буде закріплено в календарі, а мандрівник отримає сповіщення.`,
                         confirmLabel: "Підтвердити",
                         onConfirm: () => {
                           try {
@@ -469,23 +516,38 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
                       })
                     }
                   >
-                    Прийняти
+                    Підтвердити
                   </Button>
                   <Button
                     variant="outline"
                     size="sm"
                     onClick={() =>
                       setAction({
-                        title: "Відхилити бронювання?",
-                        description: `${b.id} — при оплаченому бронюванні гостю повертається 100% суми.`,
+                        title: "Відхилити заявку на бронювання?",
+                        description: `${b.id} (${fmtDate(b.from, false)} – ${fmtDate(b.to, false)}) — дати залишаться вільними, а мандрівник отримає сповіщення.`,
                         confirmLabel: "Відхилити",
                         destructive: true,
                         onConfirm: () => {
-                          void cancelBookingWithPolicyRefund(b.id, "host", "Відхилено власником")
-                            .then(() => toast.success("Бронювання відхилено"))
-                            .catch((err) =>
-                              toast.error(err instanceof Error ? err.message : "Помилка відхилення"),
-                            );
+                          const isPaid =
+                            b.paymentStatus === "paid" || b.paymentStatus === "partial_refund";
+                          if (isPaid) {
+                            void cancelBookingWithPolicyRefund(b.id, "host", "Відхилено власником")
+                              .then(() => toast.success("Бронювання відхилено та кошти повернено"))
+                              .catch((err) =>
+                                toast.error(
+                                  err instanceof Error ? err.message : "Помилка відхилення",
+                                ),
+                              );
+                          } else {
+                            try {
+                              rejectBooking(b.id, "Відхилено власником");
+                              toast.success("Заявку відхилено");
+                            } catch (err) {
+                              toast.error(
+                                err instanceof Error ? err.message : "Помилка відхилення",
+                              );
+                            }
+                          }
                         },
                       })
                     }
@@ -494,7 +556,7 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
                   </Button>
                 </div>
               ) : b.status === "confirmed" ? (
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   <Button
                     size="sm"
                     variant="outline"
@@ -519,12 +581,12 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
                     onClick={() =>
                       setAction({
                         title: "Скасувати підтверджене бронювання?",
-                        description: `${b.id} — дати буде звільнено, а гостю оформлено 100% повернення згідно з правилами платформи.`,
+                        description: `${b.id} — дати буде звільнено, а мандрівник отримає сповіщення про скасування.`,
                         confirmLabel: "Скасувати",
                         destructive: true,
                         onConfirm: () => {
                           void cancelBookingWithPolicyRefund(b.id, "host", "Скасовано власником")
-                            .then(() => toast.success("Бронювання скасовано"))
+                            .then(() => toast.success("Бронювання скасовано, дати звільнено"))
                             .catch((err) =>
                               toast.error(err instanceof Error ? err.message : "Помилка скасування"),
                             );
@@ -549,10 +611,50 @@ export function HostBookings() {
   const host = currentUser(app);
   return (
     <>
-      <PageHeader title="Бронювання" description="Запити гостей і підтверджені заїзди." />
+      <PageHeader title="Бронювання" description="Заявки гостей, підтвердження, відхилення та скасування." />
+      <NotificationsPanel
+        role="host"
+        title="Сповіщення про бронювання"
+        maxItems={6}
+        className="mb-5"
+      />
       <BookingsTable rows={app.bookings.filter((b) => isHostOfRecord(b, host))} />
     </>
   );
+}
+
+const BLOCK_REASON_PRESETS = [
+  "Особисте використання",
+  "Ремонт / обслуговування",
+  "Відпустка",
+  "Сезонне закриття",
+] as const;
+
+interface BlockedPeriodGroup {
+  from: string;
+  to: string;
+  dates: string[];
+  reason: string;
+}
+
+function groupBlockedPeriods(
+  dates: string[],
+  reasons: Record<string, string> = {},
+): BlockedPeriodGroup[] {
+  const sorted = Array.from(new Set(dates)).sort();
+  if (sorted.length === 0) return [];
+  const groups: BlockedPeriodGroup[] = [];
+  for (const d of sorted) {
+    const r = reasons[d] ?? "";
+    const prev = groups[groups.length - 1];
+    if (prev && addDays(prev.to, 1) === d && prev.reason === r) {
+      prev.to = d;
+      prev.dates.push(d);
+    } else {
+      groups.push({ from: d, to: d, dates: [d], reason: r });
+    }
+  }
+  return groups;
 }
 
 export function HostCalendar() {
@@ -573,25 +675,140 @@ export function HostCalendar() {
   }, [id, mineIdsKey, firstMineId]);
 
   const l = mine.find((x) => x.id === id);
-  const [from, setFrom] = useState("2026-12-28");
-  const [to, setTo] = useState("2027-01-08");
-  const [price, setPrice] = useState(0);
 
-  const occupied = getLockedBookingsForAvailability(id, app.bookings)
-    .filter((b) => b.listingId === id && b.status === "confirmed")
-    .flatMap((b) => {
+  const nowRef = useMemo(() => new Date(), []);
+  const todayIso = useMemo(() => toISODate(nowRef), [nowRef]);
+  const [viewYear, setViewYear] = useState(nowRef.getFullYear());
+  const [viewMonth, setViewMonth] = useState(nowRef.getMonth());
+
+  // Availability management controls
+  const [reasonPreset, setReasonPreset] = useState<string>(BLOCK_REASON_PRESETS[0]);
+  const [customReason, setCustomReason] = useState("");
+  const [blockFrom, setBlockFrom] = useState(todayIso);
+  const [blockTo, setBlockTo] = useState(addDays(todayIso, 3));
+  const [multiMonths, setMultiMonths] = useState(2);
+  const [inspectedDay, setInspectedDay] = useState<{
+    date: string;
+    type: "booked" | "blocked";
+    detail: string;
+  } | null>(null);
+
+  // Pricing controls
+  const [basePriceInput, setBasePriceInput] = useState<number>(l?.price ?? 0);
+  useEffect(() => {
+    if (l) setBasePriceInput(l.price);
+  }, [l]);
+  const [singlePriceDay, setSinglePriceDay] = useState(false);
+  const [priceFrom, setPriceFrom] = useState(todayIso);
+  const [priceTo, setPriceTo] = useState(addDays(todayIso, 4));
+  const [customPrice, setCustomPrice] = useState(0);
+  const [priceLabel, setPriceLabel] = useState("");
+
+  const effectiveReason = (customReason.trim() || reasonPreset).trim();
+
+  const { occupied, bookedInfo } = useMemo(() => {
+    const occ = new Set<string>();
+    const info: Record<string, BookedDayMeta> = {};
+    if (!id) return { occupied: [], bookedInfo: info };
+
+    const confirmedLive = app.bookings.filter(
+      (b) => b.listingId === id && b.status === "confirmed" && !b.isTest,
+    );
+    for (const b of confirmedLive) {
+      const guest = app.users.find(
+        (u) => u.id === b.travelerId || (b.travelerUid && u.uid === b.travelerUid),
+      );
       const nights = Math.max(1, Math.round((Date.parse(b.to) - Date.parse(b.from)) / 86_400_000));
-      return Array.from({ length: nights }, (_, i) => addDays(b.from, i));
-    });
+      for (let i = 0; i < nights; i += 1) {
+        const iso = addDays(b.from, i);
+        occ.add(iso);
+        info[iso] = {
+          bookingId: b.id,
+          ...(guest?.name ? { guestName: guest.name } : {}),
+          from: b.from,
+          to: b.to,
+        };
+      }
+    }
+
+    // Also include any external availability locks from other travelers' confirmed bookings
+    for (const lk of getLockedBookingsForAvailability(id, app.bookings)) {
+      if (lk.listingId !== id || lk.status !== "confirmed") continue;
+      const nights = Math.max(1, Math.round((Date.parse(lk.to) - Date.parse(lk.from)) / 86_400_000));
+      for (let i = 0; i < nights; i += 1) {
+        const iso = addDays(lk.from, i);
+        occ.add(iso);
+        if (!info[iso]) {
+          info[iso] = {
+            bookingId: "Підтверджене бронювання",
+            from: lk.from,
+            to: lk.to,
+          };
+        }
+      }
+    }
+
+    return { occupied: Array.from(occ).sort(), bookedInfo: info };
+  }, [app.bookings, app.users, id]);
+
+  const monthPrices = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (!l) return map;
+    for (const iso of getMonthDates(viewYear, viewMonth)) {
+      map[iso] = priceForDate(l, iso);
+    }
+    return map;
+  }, [l, viewYear, viewMonth]);
+
+  const blockedGroups = useMemo(
+    () => (l ? groupBlockedPeriods(l.blockedDates, l.blockedReasons) : []),
+    [l],
+  );
+
+  const runBatchAvailability = (dates: string[], action: "block" | "unblock", scopeLabel: string) => {
+    if (!l || dates.length === 0) return;
+    try {
+      const res = setBlockedDatesBatch(
+        l.id,
+        dates,
+        action,
+        action === "block" ? effectiveReason : undefined,
+      );
+      if (res.skippedBooked.length > 0) {
+        toast.warning(
+          `Заброньовані дати (${res.skippedBooked.length} дн.) не змінено — підтверджені бронювання захищено від перезапису.`,
+        );
+      }
+      if (res.changed.length > 0) {
+        toast.success(
+          action === "block"
+            ? `${scopeLabel}: закрито ${res.changed.length} дн.`
+            : `${scopeLabel}: відкрито ${res.changed.length} дн.`,
+        );
+      } else if (res.skippedBooked.length === 0) {
+        toast.info("Обрані дати вже мають цей статус");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Не вдалося оновити доступність");
+    }
+  };
 
   return (
     <>
       <PageHeader
-        title="Календар доступності"
-        description="Натисніть на день, щоб закрити або відкрити його для гостей."
+        title="Календар доступності та цін"
+        description="Закривайте й відкривайте окремі дні, періоди, цілі місяці та налаштовуйте ціни на дати."
         actions={
           mine.length > 0 ? (
-            <select className={selectClass} value={id} onChange={(e) => setId(e.target.value)}>
+            <select
+              aria-label="Обрати об'єкт"
+              className={selectClass}
+              value={id}
+              onChange={(e) => {
+                setId(e.target.value);
+                setInspectedDay(null);
+              }}
+            >
               {mine.map((item) => (
                 <option key={item.id} value={item.id}>
                   {item.title}
@@ -612,76 +829,488 @@ export function HostCalendar() {
           }
         />
       ) : (
-        <div className="grid gap-5 lg:grid-cols-2">
-          <Panel title={l.title}>
-            <DateGrid
-              blocked={l.blockedDates}
-              occupied={occupied}
-              onToggle={(d) => toggleBlockedDate(id, d)}
-            />
-          </Panel>
-          <Panel title="Ціни та обмеження">
-            <Field label="Мінімальна кількість ночей">
-              <input
-                type="number"
-                min={1}
-                value={l.minNights}
-                onChange={(e) => setMinNights(id, Math.max(1, Number(e.target.value)))}
-                className={inputClass}
-              />
-            </Field>
-            <h3 className="mb-3 mt-5 text-sm font-semibold">Сезонні ціни</h3>
-            {l.seasonal.map((s) => (
-              <div key={s.id} className="mb-2 flex items-center justify-between gap-2 text-sm">
-                <span>
-                  {fmtDate(s.from, false)}–{fmtDate(s.to, false)} · {money(s.price)}
+        <div className="grid gap-5 xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+          <div className="space-y-5">
+            <Panel
+              title={l.title}
+              action={
+                <span className="text-xs text-muted-foreground">
+                  Клікніть по даті, щоб закрити/відкрити
                 </span>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() =>
-                    setSeasonal(
-                      id,
-                      l.seasonal.filter((x) => x.id !== s.id),
-                    )
+              }
+            >
+              <DateGrid
+                mode="owner"
+                blocked={l.blockedDates}
+                occupied={occupied}
+                prices={monthPrices}
+                currency={l.currency}
+                blockedReasons={l.blockedReasons ?? {}}
+                bookedInfo={bookedInfo}
+                initialYear={viewYear}
+                initialMonth={viewMonth}
+                focusedDate={inspectedDay?.date ?? ""}
+                onMonthChange={(y, m) => {
+                  setViewYear(y);
+                  setViewMonth(m);
+                }}
+                onToggle={(d) => {
+                  const wasBlocked = l.blockedDates.includes(d);
+                  try {
+                    toggleBlockedDate(id, d, wasBlocked ? undefined : effectiveReason);
+                    setInspectedDay(
+                      wasBlocked
+                        ? null
+                        : {
+                            date: d,
+                            type: "blocked",
+                            detail: effectiveReason || "Закрито власником",
+                          },
+                    );
+                    toast.success(
+                      wasBlocked
+                        ? `Дату ${fmtDate(d, false)} відкрито для бронювання`
+                        : `Дату ${fmtDate(d, false)} закрито${effectiveReason ? ` (${effectiveReason})` : ""}`,
+                    );
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "Не вдалося змінити дату");
                   }
+                }}
+                onSelectBooked={(d, meta) => {
+                  const detail = meta
+                    ? `Бронювання ${meta.bookingId} (${fmtDate(meta.from, false)} – ${fmtDate(meta.to, false)}${meta.guestName ? `, гість: ${meta.guestName}` : ""})`
+                    : "Підтверджене бронювання";
+                  setInspectedDay({ date: d, type: "booked", detail });
+                  toast.warning(
+                    "Ця дата зайнята підтвердженим бронюванням — її не можна відкрити вручну.",
+                  );
+                }}
+              />
+              {inspectedDay && (
+                <div className="mt-3 flex items-start gap-2 rounded-lg border bg-secondary/40 px-3 py-2.5 text-xs">
+                  <Info className="mt-0.5 size-4 shrink-0 text-primary" />
+                  <div className="min-w-0">
+                    <p className="font-medium">
+                      {fmtDate(inspectedDay.date)} —{" "}
+                      {inspectedDay.type === "booked" ? "Заброньовано" : "Закрито власником"}
+                    </p>
+                    <p className="text-muted-foreground">{inspectedDay.detail}</p>
+                  </div>
+                </div>
+              )}
+            </Panel>
+
+            <Panel
+              title={
+                <span className="inline-flex items-center gap-1.5">
+                  <CalendarOff className="size-4 text-primary" />
+                  Керування доступністю (місяці та періоди)
+                </span>
+              }
+            >
+              <div className="space-y-4">
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Причина закриття дат">
+                    <select
+                      aria-label="Причина закриття"
+                      className={selectClass}
+                      value={reasonPreset}
+                      onChange={(e) => setReasonPreset(e.target.value)}
+                    >
+                      {BLOCK_REASON_PRESETS.map((preset) => (
+                        <option key={preset} value={preset}>
+                          {preset}
+                        </option>
+                      ))}
+                      <option value="">Без вказання причини</option>
+                    </select>
+                  </Field>
+                  <Field label="Або власна примітка (необов'язково)">
+                    <input
+                      type="text"
+                      placeholder="Напр.: Сімейний відпочинок"
+                      value={customReason}
+                      onChange={(e) => setCustomReason(e.target.value)}
+                      className={inputClass}
+                    />
+                  </Field>
+                </div>
+
+                {/* Quick month actions */}
+                <div className="rounded-lg border bg-secondary/30 p-3">
+                  <p className="text-xs font-semibold">
+                    Швидкі дії для місяця: {MONTHS_FULL[viewMonth]} {viewYear}
+                  </p>
+                  <div className="mt-2 flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        runBatchAvailability(
+                          getMonthDates(viewYear, viewMonth),
+                          "block",
+                          `${MONTHS_FULL[viewMonth]} ${viewYear}`,
+                        )
+                      }
+                    >
+                      Закрити весь місяць
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        runBatchAvailability(
+                          getMonthDates(viewYear, viewMonth),
+                          "unblock",
+                          `${MONTHS_FULL[viewMonth]} ${viewYear}`,
+                        )
+                      }
+                    >
+                      Відкрити весь місяць
+                    </Button>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center gap-2 border-t pt-3">
+                    <label className="text-xs text-muted-foreground" htmlFor="multi-months-select">
+                      Кілька місяців поспіль:
+                    </label>
+                    <select
+                      id="multi-months-select"
+                      className={`${selectClass} w-auto`}
+                      value={multiMonths}
+                      onChange={(e) => setMultiMonths(Number(e.target.value))}
+                    >
+                      <option value={2}>2 місяці</option>
+                      <option value={3}>3 місяці</option>
+                      <option value={6}>6 місяців</option>
+                    </select>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        runBatchAvailability(
+                          getMultiMonthDates(viewYear, viewMonth, multiMonths),
+                          "block",
+                          `${multiMonths} міс. від ${MONTHS_FULL[viewMonth]} ${viewYear}`,
+                        )
+                      }
+                    >
+                      Закрити обрані місяці
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        runBatchAvailability(
+                          getMultiMonthDates(viewYear, viewMonth, multiMonths),
+                          "unblock",
+                          `${multiMonths} міс. від ${MONTHS_FULL[viewMonth]} ${viewYear}`,
+                        )
+                      }
+                    >
+                      Відкрити обрані місяці
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Custom date range close / reopen */}
+                <div className="rounded-lg border p-3">
+                  <p className="text-xs font-semibold">
+                    Закрити або відкрити довільний період (включно з частковим відкриттям місяця)
+                  </p>
+                  <div className="mt-2 grid grid-cols-2 gap-2">
+                    <Field label="Від">
+                      <input
+                        type="date"
+                        aria-label="Початок періоду блокування"
+                        value={blockFrom}
+                        onChange={(e) => {
+                          setBlockFrom(e.target.value);
+                          if (blockTo && e.target.value > blockTo) setBlockTo(e.target.value);
+                        }}
+                        className={inputClass}
+                      />
+                    </Field>
+                    <Field label="До">
+                      <input
+                        type="date"
+                        aria-label="Кінець періоду блокування"
+                        min={blockFrom}
+                        value={blockTo}
+                        onChange={(e) => setBlockTo(e.target.value)}
+                        className={inputClass}
+                      />
+                    </Field>
+                  </div>
+                  <div className="mt-2.5 flex flex-wrap gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={!blockFrom || !blockTo || blockTo < blockFrom}
+                      onClick={() =>
+                        runBatchAvailability(
+                          expandInclusiveDates(blockFrom, blockTo),
+                          "block",
+                          `Період ${fmtDate(blockFrom, false)} – ${fmtDate(blockTo, false)}`,
+                        )
+                      }
+                    >
+                      Закрити період
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={!blockFrom || !blockTo || blockTo < blockFrom}
+                      onClick={() =>
+                        runBatchAvailability(
+                          expandInclusiveDates(blockFrom, blockTo),
+                          "unblock",
+                          `Період ${fmtDate(blockFrom, false)} – ${fmtDate(blockTo, false)}`,
+                        )
+                      }
+                    >
+                      Відкрити період
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Active closed ranges summary */}
+                {blockedGroups.length > 0 && (
+                  <div className="border-t pt-3">
+                    <p className="mb-2 text-xs font-semibold text-muted-foreground">
+                      Закриті періоди ({l.blockedDates.length} дн.)
+                    </p>
+                    <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                      {blockedGroups.map((g) => (
+                        <li
+                          key={`${g.from}-${g.to}`}
+                          className="flex items-center justify-between gap-2 rounded-md border bg-card px-2.5 py-1.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <span className="font-medium">
+                              {g.from === g.to
+                                ? fmtDate(g.from)
+                                : `${fmtDate(g.from, false)} – ${fmtDate(g.to)}`}
+                            </span>
+                            <span className="ml-1.5 text-muted-foreground">
+                              ({g.dates.length} дн.{g.reason ? ` · ${g.reason}` : ""})
+                            </span>
+                          </div>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 shrink-0 px-2 text-xs"
+                            onClick={() =>
+                              runBatchAvailability(
+                                g.dates,
+                                "unblock",
+                                g.from === g.to
+                                  ? fmtDate(g.from, false)
+                                  : `${fmtDate(g.from, false)} – ${fmtDate(g.to, false)}`,
+                              )
+                            }
+                          >
+                            Відкрити
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            </Panel>
+          </div>
+
+          <Panel title="Ціни та обмеження">
+            <div className="space-y-4">
+              {/* Standard base price */}
+              <div className="rounded-lg border bg-secondary/20 p-3">
+                <Field label={`Стандартна ціна за ніч (${l.currency})`}>
+                  <div className="flex gap-2">
+                    <input
+                      type="number"
+                      min={1}
+                      aria-label="Стандартна ціна за ніч"
+                      value={basePriceInput || ""}
+                      onChange={(e) => setBasePriceInput(Number(e.target.value))}
+                      className={inputClass}
+                    />
+                    <Button
+                      type="button"
+                      disabled={basePriceInput <= 0 || basePriceInput === l.price}
+                      onClick={() => {
+                        try {
+                          setBasePrice(id, basePriceInput);
+                          toast.success(
+                            `Стандартну ціну оновлено: ${money(basePriceInput, l.currency)}/ніч`,
+                          );
+                        } catch (err) {
+                          toast.error(
+                            err instanceof Error ? err.message : "Не вдалося оновити ціну",
+                          );
+                        }
+                      }}
+                    >
+                      Зберегти
+                    </Button>
+                  </div>
+                </Field>
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Зміна ціни застосовується лише до нових бронювань і не змінює вже підтверджені.
+                </p>
+              </div>
+
+              <Field label="Мінімальна кількість ночей">
+                <input
+                  type="number"
+                  min={1}
+                  value={l.minNights}
+                  onChange={(e) => setMinNights(id, Math.max(1, Number(e.target.value)))}
+                  className={inputClass}
+                />
+              </Field>
+
+              {/* Single-date or period price overrides */}
+              <div className="border-t pt-4">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold">Ціна на окрему дату або період</h3>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={singlePriceDay}
+                      onChange={(e) => {
+                        setSinglePriceDay(e.target.checked);
+                        if (e.target.checked) setPriceTo(priceFrom);
+                      }}
+                      className="accent-primary"
+                    />
+                    Лише 1 дата
+                  </label>
+                </div>
+
+                {l.seasonal.length > 0 ? (
+                  <ul className="mb-3 space-y-1.5">
+                    {l.seasonal.map((s) => (
+                      <li
+                        key={s.id}
+                        className="flex items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-medium">
+                            {s.from === s.to
+                              ? fmtDate(s.from)
+                              : `${fmtDate(s.from, false)} – ${fmtDate(s.to)}`}
+                          </span>{" "}
+                          · <span className="tabular font-semibold">{money(s.price, l.currency)}</span>
+                          {s.label && (
+                            <span className="ml-1.5 text-muted-foreground">({s.label})</span>
+                          )}
+                        </div>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive"
+                          onClick={() => {
+                            setSeasonal(
+                              id,
+                              l.seasonal.filter((x) => x.id !== s.id),
+                            );
+                            toast.success("Цінове правило видалено");
+                          }}
+                        >
+                          Видалити
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="mb-3 text-xs text-muted-foreground">
+                    Спеціальних цін на дати поки немає — діє стандартна ціна{" "}
+                    {money(l.price, l.currency)}/ніч.
+                  </p>
+                )}
+
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label={singlePriceDay ? "Дата" : "Початок періоду"}>
+                    <input
+                      type="date"
+                      aria-label="Початок сезону"
+                      value={priceFrom}
+                      onChange={(e) => {
+                        setPriceFrom(e.target.value);
+                        if (singlePriceDay || (priceTo && e.target.value > priceTo)) {
+                          setPriceTo(e.target.value);
+                        }
+                      }}
+                      className={inputClass}
+                    />
+                  </Field>
+                  {!singlePriceDay && (
+                    <Field label="Кінець періоду">
+                      <input
+                        type="date"
+                        aria-label="Кінець сезону"
+                        min={priceFrom}
+                        value={priceTo}
+                        onChange={(e) => setPriceTo(e.target.value)}
+                        className={inputClass}
+                      />
+                    </Field>
+                  )}
+                  <Field label={`Ціна за ніч (${l.currency})`}>
+                    <input
+                      type="number"
+                      min={1}
+                      aria-label="Сезонна ціна"
+                      placeholder={String(l.price)}
+                      value={customPrice || ""}
+                      onChange={(e) => setCustomPrice(Number(e.target.value))}
+                      className={inputClass}
+                    />
+                  </Field>
+                  <Field label="Назва (необов'язково)">
+                    <input
+                      type="text"
+                      placeholder="Напр.: Вихідні / Свята"
+                      value={priceLabel}
+                      onChange={(e) => setPriceLabel(e.target.value)}
+                      className={inputClass}
+                    />
+                  </Field>
+                </div>
+                <Button
+                  type="button"
+                  className="mt-3 w-full"
+                  disabled={!priceFrom || (!singlePriceDay && priceTo < priceFrom) || customPrice <= 0}
+                  onClick={() => {
+                    try {
+                      upsertSeasonalPrice(id, {
+                        from: priceFrom,
+                        to: singlePriceDay ? priceFrom : priceTo,
+                        price: customPrice,
+                        ...(priceLabel.trim() ? { label: priceLabel.trim() } : {}),
+                      });
+                      setPriceLabel("");
+                      toast.success(
+                        singlePriceDay
+                          ? `Ціну на ${fmtDate(priceFrom, false)} оновлено`
+                          : "Ціну на обраний період збережено",
+                      );
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Не вдалося зберегти ціну");
+                    }
+                  }}
                 >
-                  Видалити
+                  {singlePriceDay ? "Встановити ціну на дату" : "Зберегти ціну на період"}
                 </Button>
               </div>
-            ))}
-            <div className="mt-3 grid grid-cols-2 gap-2">
-              <input
-                type="date"
-                aria-label="Початок сезону"
-                value={from}
-                onChange={(e) => setFrom(e.target.value)}
-                className={inputClass}
-              />
-              <input
-                type="date"
-                aria-label="Кінець сезону"
-                value={to}
-                onChange={(e) => setTo(e.target.value)}
-                className={inputClass}
-              />
-              <input
-                type="number"
-                aria-label="Сезонна ціна"
-                placeholder="Ціна за ніч"
-                value={price || ""}
-                onChange={(e) => setPrice(Number(e.target.value))}
-                className={inputClass}
-              />
-              <Button
-                disabled={!from || to < from || price <= 0}
-                onClick={() => {
-                  setSeasonal(id, [...l.seasonal, { id: `s-${Date.now()}`, from, to, price }]);
-                  toast.success("Сезонну ціну додано");
-                }}
-              >
-                Додати
-              </Button>
             </div>
           </Panel>
         </div>
@@ -695,7 +1324,11 @@ export function HostIncome() {
   const host = currentUser(app);
   const allHostBookings = app.bookings.filter((b) => isHostOfRecord(b, host));
   const bs = allHostBookings.filter(
-    (b) => b.status !== "cancelled" && b.status !== "pending" && b.status !== "awaiting_payment",
+    (b) =>
+      b.status !== "cancelled" &&
+      b.status !== "rejected" &&
+      b.status !== "pending" &&
+      b.status !== "awaiting_payment",
   );
   const cancelledOrRefunded = allHostBookings.filter(
     (b) =>

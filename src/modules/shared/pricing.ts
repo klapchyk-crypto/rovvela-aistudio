@@ -120,10 +120,23 @@ function clampPercent(value: number, min: number, max: number): number {
   return Math.round(clamped * 100) / 100;
 }
 
-/** Nightly price for a date: a seasonal price wins over the base price. */
+/**
+ * Nightly price for a date:
+ * When multiple seasonal/custom rules cover the same date, the most specific
+ * (shortest span — e.g. single-day price) takes precedence; ties prefer the latest entry.
+ */
 export function priceForDate(listing: Pick<Listing, "price" | "seasonal">, date: string): number {
-  const season = listing.seasonal.find((s) => s.from <= date && date <= s.to);
-  return season ? season.price : listing.price;
+  let best: { price: number; span: number; idx: number } | null = null;
+  for (let i = 0; i < listing.seasonal.length; i += 1) {
+    const s = listing.seasonal[i]!;
+    if (s.from <= date && date <= s.to) {
+      const span = Math.max(0, nightsBetween(s.from, s.to));
+      if (!best || span < best.span || (span === best.span && i > best.idx)) {
+        best = { price: s.price, span, idx: i };
+      }
+    }
+  }
+  return best ? best.price : listing.price;
 }
 
 export function calcFinancialBreakdown(
@@ -312,7 +325,7 @@ export function calcHostBalances(
       continue;
     }
 
-    if (b.status === "awaiting_payment") continue;
+    if (b.status === "awaiting_payment" || b.status === "rejected") continue;
 
     const net = Math.max(0, b.total - b.commission);
     if (b.status === "completed") {

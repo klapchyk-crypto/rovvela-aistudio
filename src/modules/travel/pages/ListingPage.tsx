@@ -17,17 +17,18 @@ import {
   Users,
   Wallet,
 } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { createPaymentOrder } from "@/lib/commercial-client";
 import { AMENITY_LABELS, CANCELLATION, CATEGORY_MAP } from "@/modules/shared/catalog";
 import { addDays, fmtDate, money, nightsLabel, toISODate } from "@/modules/shared/format";
-import { bookingIssue } from "@/modules/shared/booking-rules";
+import { bookingIssue, getMonthDates } from "@/modules/shared/booking-rules";
 import { isVisibleToTravelers } from "@/modules/shared/rules";
 import {
   calcPrice,
+  priceForDate,
   resolveEffectiveCommissionPct,
   resolveProviderFeePct,
 } from "@/modules/shared/pricing";
@@ -223,14 +224,8 @@ function BookingCard({
       return;
     }
     if (!session.uid) {
-      setBusy(true);
-      void loginWithGoogle()
-        .then(() => {
-          setRole("traveler");
-          toast.success("Вхід виконано — тепер можна забронювати");
-        })
-        .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти"))
-        .finally(() => setBusy(false));
+      toast.info("Увійдіть або зареєструйтеся, щоб завершити бронювання");
+      void navigate({ to: "/login" });
       return;
     }
     if (!session.emailVerified) {
@@ -243,12 +238,23 @@ function BookingCard({
       toast.info("Робочий режим перемкнуто на мандрівника");
       return;
     }
+    const shouldChargeOnline = Boolean(effectiveIsTest || app.settings.livePaymentsEnabled);
     setBusy(true);
     try {
       const id = createBooking(listing.id, from, to, guests, {
-        initialStatus: "awaiting_payment",
+        initialStatus: shouldChargeOnline ? "awaiting_payment" : "pending",
         ...(effectiveIsTest ? { isTest: true } : {}),
       });
+
+      if (!shouldChargeOnline) {
+        toast.success(`Заявку на бронювання ${id} надіслано`, {
+          description:
+            "Власник отримав сповіщення. Статус «Очікує підтвердження» відображається в «Мої бронювання».",
+        });
+        void navigate({ to: "/trips" });
+        return;
+      }
+
       const me = currentUser(app);
       try {
         const paymentResp = await createPaymentOrder({
@@ -287,7 +293,7 @@ function BookingCard({
         void navigate({ to: "/pay/$orderId", params: { orderId: paymentResp.order.orderId } });
       } catch {
         toast.success(`Запит на бронювання ${id} надіслано`, {
-          description: "Перейдіть у «Мої поїздки» для оплати або відстеження статусу.",
+          description: "Перейдіть у «Мої бронювання» для відстеження статусу.",
         });
         void navigate({ to: "/trips" });
       }
@@ -405,20 +411,22 @@ function BookingCard({
         {demoBlockedForVisitor
           ? "Демонстраційне оголошення — бронювання вимкнено"
           : !session.uid
-            ? "Увійти через Google для бронювання"
+            ? "Увійти для бронювання"
             : !session.emailVerified
               ? "Підтвердіть email для бронювання"
               : app.role === "traveler"
                 ? effectiveIsTest
                   ? "Забронювати (TEST)"
-                  : "Забронювати"
+                  : app.settings.livePaymentsEnabled
+                    ? "Забронювати"
+                    : "Надіслати заявку на бронювання"
                 : "Перемкнутися на мандрівника"}
       </Button>
       {!session.uid && !demoBlockedForVisitor && (
         <p className="mt-2 text-center text-xs text-muted-foreground">
-          Або{" "}
+          Доступний вхід через Email, Google, Apple або Facebook{" "}
           <Link to="/login" className="font-medium text-primary hover:underline">
-            увійдіть / зареєструйтеся за email
+            на сторінці входу
           </Link>
         </p>
       )}
@@ -428,7 +436,9 @@ function BookingCard({
           ? "Це демонстраційне оголошення для ознайомлення з ROVVELA. Ви можете переглянути дати та розрахунок вартості; реальне бронювання й оплата вимкнені."
           : effectiveIsTest
             ? "Тестове бронювання (TEST) ізольоване від реальних фінансів, виплат і календаря гостей."
-            : "Після створення бронювання відкриється сторінка оплати з серверним розрахунком суми."}
+            : app.settings.livePaymentsEnabled
+              ? "Після створення бронювання відкриється сторінка оплати з серверним розрахунком суми."
+              : "Після надсилання заявки власник отримає сповіщення та підтвердить або відхилить бронювання."}
       </p>
     </aside>
   );
@@ -440,6 +450,9 @@ export function ListingPage() {
   const session = useAuthSession();
   useBookingLocks();
   const hydrated = useHydrated();
+  const nowRef = useMemo(() => new Date(), []);
+  const [calYear, setCalYear] = useState(nowRef.getFullYear());
+  const [calMonth, setCalMonth] = useState(nowRef.getMonth());
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [msgOpen, setMsgOpen] = useState(false);
@@ -448,6 +461,15 @@ export function ListingPage() {
   const [reportOpen, setReportOpen] = useState(false);
   const [reportText, setReportText] = useState("");
   const listing = app.listings.find((l) => l.id === id);
+
+  const monthPrices = useMemo(() => {
+    const map: Record<string, number> = {};
+    if (!listing) return map;
+    for (const iso of getMonthDates(calYear, calMonth)) {
+      map[iso] = priceForDate(listing, iso);
+    }
+    return map;
+  }, [listing, calYear, calMonth]);
 
   if (!listing) {
     return (
@@ -502,12 +524,14 @@ export function ListingPage() {
       : []),
   ];
 
-  const handlePickDate = (d: string) => {
-    if (listing.blockedDates.includes(d) || occupiedDates.includes(d)) return;
-    if (hydrated && d < toISODate(new Date())) return;
-    setFrom(d);
-    setTo(addDays(d, Math.max(1, listing.minNights)));
-    toast.success(`Обрано заїзд ${fmtDate(d, false)}`);
+  const handleRangeChange = (nextFrom: string, nextTo: string) => {
+    setFrom(nextFrom);
+    setTo(nextTo);
+    if (nextFrom && nextTo) {
+      toast.success(`Обрано період: ${fmtDate(nextFrom, false)} – ${fmtDate(nextTo, false)}`);
+    } else if (nextFrom) {
+      toast.info(`Заїзд: ${fmtDate(nextFrom, false)} — тепер оберіть дату виїзду`);
+    }
   };
 
   const handleSendMessage = () => {
@@ -689,15 +713,43 @@ export function ListingPage() {
           </section>
 
           <section>
-            <h2 className="text-lg font-semibold">Календар доступності</h2>
+            <div className="flex flex-wrap items-baseline justify-between gap-2">
+              <h2 className="text-lg font-semibold">Календар доступності та цін</h2>
+              {(from || to) && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setFrom("");
+                    setTo("");
+                  }}
+                >
+                  Очистити дати
+                </Button>
+              )}
+            </div>
             <p className="mt-1 text-sm text-muted-foreground">
-              Натисніть на вільну дату, щоб підставити її у форму бронювання.
+              Оберіть дату заїзду та виїзду. День виїзду може збігатися з днем заїзду наступного
+              гостя; мінімум — {nightsLabel(listing.minNights)}.
             </p>
             <div className="mt-3 rounded-xl border bg-card p-4">
               <DateGrid
+                mode="traveler"
                 blocked={listing.blockedDates}
                 occupied={occupiedDates}
-                onToggle={handlePickDate}
+                prices={monthPrices}
+                currency={listing.currency}
+                blockedReasons={listing.blockedReasons ?? {}}
+                selectedFrom={from}
+                selectedTo={to}
+                initialYear={calYear}
+                initialMonth={calMonth}
+                onMonthChange={(y, m) => {
+                  setCalYear(y);
+                  setCalMonth(m);
+                }}
+                onRangeChange={handleRangeChange}
               />
             </div>
           </section>
@@ -792,28 +844,24 @@ export function ListingPage() {
           {!session.uid ? (
             <div className="space-y-3">
               <p className="text-sm text-muted-foreground">
-                Увійдіть за email або через Google, щоб розпочати переписку з власником.
+                Увійдіть через Email, Google, Apple або Facebook, щоб розпочати переписку з власником.
               </p>
               <div className="flex flex-wrap gap-2">
+                <Button asChild>
+                  <Link to="/login">Перейти до входу</Link>
+                </Button>
                 <Button
+                  variant="outline"
                   disabled={authBusy}
                   onClick={() => {
                     setAuthBusy(true);
-                    void loginWithGoogle()
-                      .then(() => {
-                        setRole("traveler");
-                        toast.success("Вхід виконано");
-                      })
-                      .catch((err) =>
-                        toast.error(err instanceof Error ? err.message : "Не вдалося увійти"),
-                      )
-                      .finally(() => setAuthBusy(false));
+                    void loginWithGoogle().catch((err) => {
+                      toast.error(err instanceof Error ? err.message : "Не вдалося увійти");
+                      setAuthBusy(false);
+                    });
                   }}
                 >
                   Увійти через Google
-                </Button>
-                <Button variant="outline" asChild>
-                  <Link to="/login">Вхід за email</Link>
                 </Button>
               </div>
             </div>

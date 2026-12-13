@@ -47,6 +47,7 @@ import {
   isTravelerOfRecord,
   loginWithApple,
   loginWithEmailAccount,
+  loginWithFacebook,
   loginWithGoogle,
   logoutAccount,
   registerWithEmailAccount,
@@ -66,6 +67,7 @@ import type { Role } from "@/modules/shared/types";
 import { isVisibleToTravelers } from "@/modules/shared/rules";
 import { ConfirmDialog, type PendingAction } from "@/modules/shared/ui/confirm";
 import { EmailVerificationCard } from "@/modules/shared/ui/email-verification-card";
+import { NotificationsPanel } from "@/modules/shared/ui/notifications-panel";
 import {
   Avatar,
   BookingStatusPill,
@@ -78,6 +80,48 @@ import {
 } from "@/modules/shared/ui/primitives";
 import { ListingCard } from "../ListingCard";
 import { TravelShell } from "../TravelShell";
+
+function GoogleBrandIcon({ className = "size-4 shrink-0" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.45a5.52 5.52 0 0 1-2.39 3.62v3h3.87c2.26-2.08 3.56-5.15 3.56-8.65Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3a7.17 7.17 0 0 1-10.67-3.77H1.4v3.09A12 12 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.39 14.32a7.2 7.2 0 0 1 0-4.64V6.59H1.4a12 12 0 0 0 0 10.82l3.99-3.09Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.77c1.76 0 3.34.61 4.59 1.79l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.4 6.59l3.99 3.09A7.16 7.16 0 0 1 12 4.77Z"
+      />
+    </svg>
+  );
+}
+
+function AppleBrandIcon({ className = "size-4 shrink-0" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="currentColor" className={className}>
+      <path d="M16.36 12.69c-.02-2.09 1.71-3.1 1.79-3.15-.98-1.43-2.5-1.62-3.04-1.64-1.29-.13-2.53.76-3.19.76-.66 0-1.67-.74-2.75-.72-1.41.02-2.72.82-3.45 2.09-1.48 2.56-.38 6.35 1.06 8.43.7 1.02 1.54 2.16 2.64 2.12 1.06-.04 1.46-.68 2.74-.68 1.28 0 1.64.68 2.75.66 1.14-.02 1.86-1.03 2.55-2.05.81-1.18 1.14-2.32 1.16-2.38-.03-.01-2.24-.86-2.26-3.44ZM14.27 6.52c.59-.71.98-1.7.87-2.69-.85.03-1.88.57-2.48 1.28-.54.63-1.02 1.64-.89 2.61.95.07 1.91-.48 2.5-1.2Z" />
+    </svg>
+  );
+}
+
+function FacebookBrandIcon({ className = "size-4 shrink-0" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" aria-hidden="true" className={className}>
+      <path
+        fill="#1877F2"
+        d="M24 12.07C24 5.41 18.63 0 12 0S0 5.41 0 12.07c0 6.02 4.39 11.01 10.13 11.93v-8.44H7.08v-3.49h3.05V9.41c0-3.03 1.79-4.7 4.54-4.7 1.31 0 2.69.24 2.69.24v2.97h-1.52c-1.49 0-1.96.93-1.96 1.89v2.26h3.33l-.53 3.49h-2.8V24C19.61 23.08 24 18.09 24 12.07Z"
+      />
+    </svg>
+  );
+}
 
 function TravelerOnly({ children }: { children: ReactNode }) {
   const app = useApp();
@@ -103,7 +147,7 @@ function TravelerOnly({ children }: { children: ReactNode }) {
     return (
       <Empty
         title="Увійдіть у профіль"
-        text="Авторизуйтеся за електронною поштою або доступним OAuth-провайдером (Supabase Auth), щоб керувати своїми бронюваннями, обраним і профілем."
+        text="Авторизуйтеся за електронною поштою або через Google, Apple чи Facebook (Supabase Auth), щоб керувати своїми бронюваннями, обраним і профілем."
         action={
           <div className="flex flex-wrap justify-center gap-2">
             <Button asChild>
@@ -118,17 +162,13 @@ function TravelerOnly({ children }: { children: ReactNode }) {
                 onClick={() => {
                   setBusy(true);
                   void loginWithGoogle()
-                    .then(() => {
-                      setRole("traveler");
-                      toast.success("Вхід виконано");
-                    })
-                    .catch((err) =>
-                      toast.error(err instanceof Error ? err.message : "Не вдалося увійти"),
-                    )
-                    .finally(() => setBusy(false));
+                    .catch((err) => {
+                      toast.error(err instanceof Error ? err.message : "Не вдалося увійти");
+                      setBusy(false);
+                    });
                 }}
               >
-                <LogIn /> Увійти через Google
+                <GoogleBrandIcon /> Увійти через Google
               </Button>
             )}
           </div>
@@ -268,9 +308,15 @@ export function TripsPage() {
     <TravelShell>
       <PageHeader
         title="Мої бронювання"
-        description="Керуйте поїздками, онлайн-оплатою, повідомленнями власникам та умовами скасування."
+        description="Відстежуйте статуси заявок, підтвердження, сповіщення, повідомлення власникам та умови скасування."
       />
       <TravelerOnly>
+        <NotificationsPanel
+          role="traveler"
+          title="Сповіщення про бронювання"
+          maxItems={6}
+          className="mb-5"
+        />
         {mine.length === 0 ? (
           <Empty
             title="Бронювань ще немає"
@@ -307,32 +353,33 @@ export function TripsPage() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <BookingStatusPill status={b.status} />
-                      {b.paymentStatus && (
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                            b.paymentStatus === "paid"
-                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                              : b.paymentStatus === "refunded" ||
-                                  b.paymentStatus === "partial_refund"
-                                ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
-                                : b.paymentStatus === "failed"
-                                  ? "bg-destructive/15 text-destructive"
-                                  : "bg-amber-500/15 text-amber-800 dark:text-amber-200"
-                          }`}
-                        >
-                          {b.paymentStatus === "paid"
-                            ? b.paymentMode === "test"
-                              ? "Оплачено (Тест)"
-                              : "Оплачено"
-                            : b.paymentStatus === "partial_refund"
-                              ? `Часткове повернення (${money(b.refundAmount ?? 0, b.currency)})`
-                              : b.paymentStatus === "refunded"
-                                ? "Повернено"
-                                : b.paymentStatus === "failed"
-                                  ? "Оплата відхилена"
-                                  : "Очікує оплату"}
-                        </span>
-                      )}
+                      {b.paymentStatus &&
+                        (b.paymentStatus !== "unpaid" || b.status === "awaiting_payment") && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              b.paymentStatus === "paid"
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : b.paymentStatus === "refunded" ||
+                                    b.paymentStatus === "partial_refund"
+                                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                                  : b.paymentStatus === "failed"
+                                    ? "bg-destructive/15 text-destructive"
+                                    : "bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                            }`}
+                          >
+                            {b.paymentStatus === "paid"
+                              ? b.paymentMode === "test"
+                                ? "Оплачено (Тест)"
+                                : "Оплачено"
+                              : b.paymentStatus === "partial_refund"
+                                ? `Часткове повернення (${money(b.refundAmount ?? 0, b.currency)})`
+                                : b.paymentStatus === "refunded"
+                                  ? "Повернено"
+                                  : b.paymentStatus === "failed"
+                                    ? "Оплата відхилена"
+                                    : "Очікує оплату"}
+                          </span>
+                        )}
                       <span className="tabular text-xs text-muted-foreground">{b.id}</span>
                     </div>
                     {l ? (
@@ -350,15 +397,24 @@ export function TripsPage() {
                       {fmtDate(b.from, false)} – {fmtDate(b.to)} · {nightsLabel(b.nights)} ·{" "}
                       {guestsLabel(b.guests)}
                     </p>
+                    {(b.rejectionReason || b.refundReason) &&
+                      (b.status === "rejected" || b.status === "cancelled") && (
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Причина: {b.rejectionReason ?? b.refundReason}
+                        </p>
+                      )}
                   </div>
                   <div className="col-span-2 flex flex-wrap items-center justify-between gap-2 sm:col-span-1 sm:flex-col sm:items-end">
                     <span className="tabular font-display text-lg font-semibold">
                       {money(b.total, b.currency)}
                     </span>
                     <div className="flex flex-wrap gap-2">
-                      {(b.status === "awaiting_payment" ||
-                        b.status === "pending" ||
-                        b.status === "confirmed") &&
+                      {(app.settings.livePaymentsEnabled ||
+                        b.isTest ||
+                        b.status === "awaiting_payment") &&
+                        (b.status === "awaiting_payment" ||
+                          b.status === "pending" ||
+                          b.status === "confirmed") &&
                         b.paymentStatus !== "paid" &&
                         b.paymentStatus !== "partial_refund" &&
                         b.paymentStatus !== "refunded" &&
@@ -619,6 +675,11 @@ export function ProfilePage() {
       <TravelerOnly>
         <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_18rem]">
           <div className="space-y-5">
+            <NotificationsPanel
+              role="traveler"
+              title="Останні сповіщення"
+              maxItems={5}
+            />
             <Panel title="Особисті дані" action={<DemoTag>Supabase профіль</DemoTag>}>
               <form
                 className="grid gap-4 sm:grid-cols-2"
@@ -1001,13 +1062,18 @@ export function LoginPage() {
     navigate,
   ]);
 
-  const handleGoogleLogin = () => {
-    if (providers?.loaded && !providers.google) {
-      toast.error("Вхід через Google потребує активації та клієнтських ключів у Supabase Auth.");
-      return;
-    }
+  const handleOAuthLogin = (provider: "google" | "apple" | "facebook") => {
     setBusy(true);
-    void loginWithGoogle(mode === "register" ? { requestedRole: registerRole } : undefined)
+    const roleOpts = mode === "register" ? { requestedRole: registerRole } : undefined;
+    const label = provider === "google" ? "Google" : provider === "apple" ? "Apple" : "Facebook";
+    const action =
+      provider === "google"
+        ? loginWithGoogle(roleOpts)
+        : provider === "apple"
+          ? loginWithApple(roleOpts)
+          : loginWithFacebook(roleOpts);
+
+    void action
       .then(() => {
         try {
           acceptLegalDocuments(CURRENT_LEGAL_VERSION);
@@ -1015,27 +1081,15 @@ export function LoginPage() {
           /* ignore if unverified or redirect in progress */
         }
       })
-      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти через Google"))
-      .finally(() => setBusy(false));
+      .catch((err) => {
+        toast.error(err instanceof Error ? err.message : `Не вдалося увійти через ${label}`);
+        setBusy(false);
+      });
   };
 
-  const handleAppleLogin = () => {
-    if (providers?.loaded && !providers.apple) {
-      toast.error("Вхід через Apple потребує налаштування Apple Services ID та ключа у Supabase Auth.");
-      return;
-    }
-    setBusy(true);
-    void loginWithApple(mode === "register" ? { requestedRole: registerRole } : undefined)
-      .then(() => {
-        try {
-          acceptLegalDocuments(CURRENT_LEGAL_VERSION);
-        } catch {
-          /* ignore if unverified or redirect in progress */
-        }
-      })
-      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти через Apple"))
-      .finally(() => setBusy(false));
-  };
+  const handleGoogleLogin = () => handleOAuthLogin("google");
+  const handleAppleLogin = () => handleOAuthLogin("apple");
+  const handleFacebookLogin = () => handleOAuthLogin("facebook");
 
   const handleEmailLogin = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1114,6 +1168,7 @@ export function LoginPage() {
 
   const googleAvailable = providers?.google === true;
   const appleAvailable = providers?.apple === true;
+  const facebookAvailable = providers?.facebook === true;
 
   return (
     <TravelShell>
@@ -1480,57 +1535,49 @@ export function LoginPage() {
               <span className="h-px flex-1 bg-border" />
             </div>
 
-            <div className="grid gap-2.5 sm:grid-cols-2">
+            <div className="grid gap-2.5 sm:grid-cols-3">
               <Button
                 type="button"
                 variant="outline"
                 size="lg"
-                disabled={busy || Boolean(providers?.loaded && !googleAvailable)}
-                className="h-auto min-h-10 w-full whitespace-normal px-4 py-2.5 text-center"
+                disabled={busy}
+                className="h-auto min-h-10 w-full whitespace-normal px-3.5 py-2.5 text-center"
                 onClick={handleGoogleLogin}
               >
-                <LogIn className="shrink-0" />{" "}
-                {!providers?.loaded
-                  ? busy
-                    ? "Авторизація…"
-                    : "Увійти через Google"
-                  : googleAvailable
-                    ? busy
-                      ? "Авторизація…"
-                      : "Увійти через Google"
-                    : "Google (потрібне налаштування у Supabase)"}
+                <GoogleBrandIcon /> {busy ? "Авторизація…" : "Увійти через Google"}
               </Button>
               <Button
                 type="button"
                 variant="outline"
                 size="lg"
-                disabled={busy || Boolean(providers?.loaded && !appleAvailable)}
-                className="h-auto min-h-10 w-full whitespace-normal px-4 py-2.5 text-center"
+                disabled={busy}
+                className="h-auto min-h-10 w-full whitespace-normal px-3.5 py-2.5 text-center"
                 onClick={handleAppleLogin}
               >
-                <LogIn className="shrink-0" />{" "}
-                {!providers?.loaded
-                  ? busy
-                    ? "Авторизація…"
-                    : "Увійти через Apple"
-                  : appleAvailable
-                    ? busy
-                      ? "Авторизація…"
-                      : "Увійти через Apple"
-                    : "Apple (потрібне налаштування у Supabase)"}
+                <AppleBrandIcon /> {busy ? "Авторизація…" : "Увійти через Apple"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                disabled={busy}
+                className="h-auto min-h-10 w-full whitespace-normal px-3.5 py-2.5 text-center"
+                onClick={handleFacebookLogin}
+              >
+                <FacebookBrandIcon /> {busy ? "Авторизація…" : "Увійти через Facebook"}
               </Button>
             </div>
-            {providers?.loaded && (!googleAvailable || !appleAvailable) && (
+            {providers?.loaded && (!googleAvailable || !appleAvailable || !facebookAvailable) && (
               <p className="mt-2.5 text-xs text-muted-foreground">
-                У поточній конфігурації Supabase активна авторизація за Email + пароль. Провайдери{" "}
+                Поточний стан Supabase Auth:{" "}
                 {[
-                  !googleAvailable ? "Google" : null,
-                  !appleAvailable ? "Apple" : null,
-                  !providers.facebook ? "Facebook" : null,
+                  googleAvailable ? "Google — активний" : null,
+                  appleAvailable ? "Apple — активний" : null,
+                  facebookAvailable ? "Facebook — активний" : null,
                 ]
                   .filter(Boolean)
-                  .join(", ")}{" "}
-                підтримано в коді й стануть активними одразу після додавання їхніх ключів у Supabase Auth.
+                  .join(", ") || "активний вхід за Email + пароль"}
+                .
               </p>
             )}
           </div>

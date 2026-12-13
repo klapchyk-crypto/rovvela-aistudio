@@ -84,6 +84,7 @@ export const BOOKING_LABELS: Record<BookingStatus, string> = {
   pending: "Очікує підтвердження",
   confirmed: "Підтверджено",
   completed: "Завершено",
+  rejected: "Відхилено",
   cancelled: "Скасовано",
 };
 

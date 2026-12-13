@@ -204,7 +204,11 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
     }
     uid = data.user.id;
     email = data.user.email ?? "";
-    emailVerified = Boolean(data.user.email_confirmed_at || data.user.confirmed_at);
+    const provider = String(
+      (data.user.app_metadata as Record<string, unknown> | undefined)?.["provider"] ?? "",
+    ).toLowerCase();
+    const isOAuth = provider === "google" || provider === "apple" || provider === "facebook";
+    emailVerified = Boolean(data.user.email_confirmed_at || data.user.confirmed_at || isOAuth);
   } else {
     // Verify JWT directly via Supabase Auth REST /auth/v1/user using publishable key
     const { supabaseUrl: url, supabasePublishableKey: apiKey } =
@@ -228,13 +232,16 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
         email?: string;
         email_confirmed_at?: string | null;
         confirmed_at?: string | null;
+        app_metadata?: { provider?: string | null } | null;
       };
       if (!userJson.id) {
         return null;
       }
       uid = userJson.id;
       email = userJson.email ?? "";
-      emailVerified = Boolean(userJson.email_confirmed_at || userJson.confirmed_at);
+      const provider = String(userJson.app_metadata?.provider ?? "").toLowerCase();
+      const isOAuth = provider === "google" || provider === "apple" || provider === "facebook";
+      emailVerified = Boolean(userJson.email_confirmed_at || userJson.confirmed_at || isOAuth);
     } catch {
       return null;
     }

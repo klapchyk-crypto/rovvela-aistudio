@@ -153,7 +153,7 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
           <Logo sub={product} />
           <h1 className="mt-6 text-xl font-semibold">Увійдіть для доступу до {product}</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Авторизуйтеся за електронною поштою або доступним OAuth-провайдером (Supabase Auth), щоб керувати об'єктами, бронюваннями та налаштуваннями.
+            Авторизуйтеся через Email, Google, Apple або Facebook (Supabase Auth), щоб керувати об'єктами, бронюваннями та налаштуваннями.
           </p>
           <div className="mt-5 flex flex-col gap-2">
             <Button asChild className="w-full">
@@ -166,10 +166,10 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
                 className="w-full"
                 onClick={() => {
                   setBusy(true);
-                  void loginWithGoogle()
-                    .then(() => setRole(role))
-                    .catch((err) => toast.error(err instanceof Error ? err.message : "Помилка авторизації"))
-                    .finally(() => setBusy(false));
+                  void loginWithGoogle().catch((err) => {
+                    toast.error(err instanceof Error ? err.message : "Помилка авторизації");
+                    setBusy(false);
+                  });
                 }}
               >
                 Увійти через Google

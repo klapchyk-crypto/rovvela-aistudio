@@ -40,6 +40,7 @@ export interface SeasonalPrice {
   from: string;
   to: string;
   price: number;
+  label?: string;
 }
 
 /** Fields the owner fills in the wizard. */
@@ -71,6 +72,8 @@ export interface ListingForm {
   checkIn: string;
   checkOut: string;
   blockedDates: string[];
+  /** Optional owner-provided reasons for closed dates keyed by ISO YYYY-MM-DD. */
+  blockedReasons?: Record<string, string>;
   seasonal: SeasonalPrice[];
 }
 
@@ -143,7 +146,13 @@ export interface User {
   isTester?: boolean;
 }
 
-export type BookingStatus = "awaiting_payment" | "pending" | "confirmed" | "completed" | "cancelled";
+export type BookingStatus =
+  | "awaiting_payment"
+  | "pending"
+  | "confirmed"
+  | "completed"
+  | "rejected"
+  | "cancelled";
 export type BookingPaymentStatus =
   | "unpaid"
   | "pending"
@@ -171,6 +180,8 @@ export interface Booking {
   netPlatformRevenue?: number;
   status: BookingStatus;
   createdAt: string;
+  expiresAt?: string;
+  rejectionReason?: string;
   paymentStatus?: BookingPaymentStatus;
   paymentOrderId?: string;
   paymentProvider?: string;
@@ -247,6 +258,7 @@ export interface AppNotification {
   read: boolean;
   createdAt: string;
   link?: string;
+  bookingId?: string;
   isTest?: boolean;
 }
 

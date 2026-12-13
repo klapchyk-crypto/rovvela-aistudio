@@ -58,7 +58,12 @@ const LISTING_TONE: Record<ListingStatus, Tone> = {
   archived: "neutral",
 };
 const BOOKING_TONE: Record<BookingStatus, Tone> = {
-  awaiting_payment: "ember", pending: "warning", confirmed: "info", completed: "success", cancelled: "neutral",
+  awaiting_payment: "ember",
+  pending: "warning",
+  confirmed: "info",
+  completed: "success",
+  rejected: "danger",
+  cancelled: "neutral",
 };
 
 export const ListingStatusPill = ({ status }: { status: ListingStatus }) => (

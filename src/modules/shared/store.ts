@@ -47,7 +47,11 @@ import {
   validateForm,
   type Decision,
 } from "./rules";
-import { bookingIssue } from "./booking-rules";
+import {
+  bookingIssue,
+  findBookedConflictsInDates,
+  isValidISODate,
+} from "./booking-rules";
 import { buildSeed, STATE_VERSION } from "./seed";
 import { CANONICAL_UKRAINE_REGIONS } from "./ukraine-geo";
 import {
@@ -1124,41 +1128,71 @@ export function createBooking(
     const bSnap = createdBooking as Booking;
     const sNow = getState();
     const hostUser = sNow.users.find((u) => u.id === bSnap.hostId || u.uid === bSnap.hostUid);
+    const travelerUser = sNow.users.find(
+      (u) => u.id === bSnap.travelerId || u.uid === bSnap.travelerUid,
+    );
     const listing = sNow.listings.find((l) => l.id === bSnap.listingId);
+    const listingTitle = listing?.title ?? "Об'єкт";
     void emitCommercialNotification({
       userId: bSnap.hostId,
       userUid: bSnap.hostUid ?? bSnap.hostId,
       role: "host",
       event: "booking_created",
-      title: `Нове бронювання ${bSnap.id}`,
-      body: `Надійшло бронювання на «${listing?.title ?? "Об'єкт"}» (${bSnap.from} — ${bSnap.to}, ${bSnap.total} ${bSnap.currency ?? "UAH"}).`,
+      title: `Нова заявка на бронювання ${bSnap.id}`,
+      body: `${travelerUser?.name ?? "Мандрівник"} надіслав заявку на «${listingTitle}» (${bSnap.from} — ${bSnap.to}, гостей: ${bSnap.guests}, сума: ${bSnap.total} ${bSnap.currency ?? "UAH"}).`,
       emailTo: hostUser?.email,
       link: "/host/bookings",
+      bookingId: bSnap.id,
+    });
+    void emitCommercialNotification({
+      userId: bSnap.travelerId,
+      userUid: bSnap.travelerUid ?? bSnap.travelerId,
+      role: "traveler",
+      event: "booking_created",
+      title: `Заявку ${bSnap.id} надіслано`,
+      body:
+        bSnap.status === "awaiting_payment"
+          ? `Бронювання «${listingTitle}» (${bSnap.from} — ${bSnap.to}) створено та очікує оплату.`
+          : `Заявку на «${listingTitle}» (${bSnap.from} — ${bSnap.to}, ${bSnap.total} ${bSnap.currency ?? "UAH"}) надіслано власнику. Статус: очікує підтвердження.`,
+      emailTo: travelerUser?.email,
+      link: "/trips",
+      bookingId: bSnap.id,
     });
   }
 
   return id;
 }
 
-export const setBookingStatus = (id: string, status: BookingStatus) => {
+export const setBookingStatus = (
+  id: string,
+  status: BookingStatus,
+  opts?: { reason?: string },
+) => {
   assertCommercialWriteAllowed();
   let targetBooking: Booking | undefined;
+  let updatedBooking: Booking | undefined;
   let travelerName = "";
+  let listingTitle = "Об'єкт";
   let auditEntry: AuditEntry | undefined;
+  const cleanReason = (opts?.reason ?? "").trim();
 
   setState((s) => {
     const b = s.bookings.find((x) => x.id === id);
     if (!b) return s;
-    if ((b.status === "completed" || b.status === "cancelled") && s.role !== "admin") {
-      throw new Error("Завершене або скасоване бронювання неможливо змінити");
+    if (
+      (b.status === "completed" || b.status === "cancelled" || b.status === "rejected") &&
+      s.role !== "admin"
+    ) {
+      throw new Error("Завершене, відхилене або скасоване бронювання неможливо змінити");
     }
     targetBooking = b;
     travelerName =
       s.users.find((u) => u.id === b.travelerId || (b.travelerUid && u.uid === b.travelerUid))
         ?.name ?? "Гість";
+    const listing = s.listings.find((l) => l.id === b.listingId);
+    listingTitle = listing?.title ?? "Об'єкт";
 
     if (status === "confirmed") {
-      const listing = s.listings.find((l) => l.id === b.listingId);
       if (!listing) throw new Error("Об'єкт не знайдено");
       const merged = getLockedBookingsForAvailability(
         b.listingId,
@@ -1209,7 +1243,7 @@ export const setBookingStatus = (id: string, status: BookingStatus) => {
       payments = payments.map((p) =>
         p.bookingId === id && p.type === "payout" ? { ...p, status: "success" as const } : p,
       );
-    } else if (status === "cancelled") {
+    } else if (status === "cancelled" || status === "rejected") {
       const wasPaid = payments.some((p) => p.bookingId === id && p.type === "payment");
       const hasRefund = payments.some((p) => p.bookingId === id && p.type === "refund");
       if (wasPaid && !hasRefund) {
@@ -1230,9 +1264,21 @@ export const setBookingStatus = (id: string, status: BookingStatus) => {
       }
     }
 
+    updatedBooking = {
+      ...b,
+      status,
+      ...(status === "rejected"
+        ? {
+            rejectionReason: cleanReason || "Відхилено власником",
+            refundReason: cleanReason || "Відхилено власником",
+          }
+        : {}),
+      ...(status === "cancelled" && cleanReason ? { refundReason: cleanReason } : {}),
+    };
+
     let next: AppState = {
       ...s,
-      bookings: s.bookings.map((x) => (x.id === id ? { ...x, status } : x)),
+      bookings: s.bookings.map((x) => (x.id === id ? updatedBooking! : x)),
       payments,
     };
     if (s.role === "admin") {
@@ -1242,9 +1288,9 @@ export const setBookingStatus = (id: string, status: BookingStatus) => {
     return next;
   });
 
-  if (status === "cancelled" && targetBooking) {
-    const cancelledId = targetBooking.id;
-    bookingLocks = bookingLocks.filter((lk) => lk.bookingId !== cancelledId);
+  if ((status === "cancelled" || status === "rejected") && targetBooking) {
+    const freedId = targetBooking.id;
+    bookingLocks = bookingLocks.filter((lk) => lk.bookingId !== freedId);
     emitLocks();
   } else if (status === "confirmed" && targetBooking) {
     const bSnap = targetBooking;
@@ -1269,9 +1315,9 @@ export const setBookingStatus = (id: string, status: BookingStatus) => {
     }
   }
 
-  if (canWriteSupabase() && targetBooking) {
+  if (canWriteSupabase() && (updatedBooking || targetBooking)) {
     void persistBookingStatus(
-      targetBooking,
+      updatedBooking ?? targetBooking!,
       status,
       travelerName,
       auditEntry,
@@ -1281,6 +1327,102 @@ export const setBookingStatus = (id: string, status: BookingStatus) => {
       void refreshFromSupabase();
     });
   }
+
+  if (updatedBooking) {
+    const bSnap = updatedBooking;
+    const sNow = getState();
+    const traveler = sNow.users.find(
+      (u) => u.id === bSnap.travelerId || u.uid === bSnap.travelerUid,
+    );
+    const host = sNow.users.find((u) => u.id === bSnap.hostId || u.uid === bSnap.hostUid);
+    if (status === "confirmed") {
+      void emitCommercialNotification({
+        userId: bSnap.travelerId,
+        userUid: bSnap.travelerUid ?? bSnap.travelerId,
+        role: "traveler",
+        event: "booking_confirmed",
+        title: `Бронювання ${bSnap.id} підтверджено`,
+        body: `Власник підтвердив ваше бронювання «${listingTitle}» на ${bSnap.from} — ${bSnap.to}. Дати закріплено за вами.`,
+        emailTo: traveler?.email,
+        link: "/trips",
+        bookingId: bSnap.id,
+      });
+      void emitCommercialNotification({
+        userId: bSnap.hostId,
+        userUid: bSnap.hostUid ?? bSnap.hostId,
+        role: "host",
+        event: "booking_confirmed",
+        title: `Підтверджено бронювання ${bSnap.id}`,
+        body: `Ви підтвердили бронювання гостя ${travelerName} на «${listingTitle}» (${bSnap.from} — ${bSnap.to}). Дати заблоковано в календарі.`,
+        emailTo: host?.email,
+        link: "/host/bookings",
+        bookingId: bSnap.id,
+      });
+    } else if (status === "rejected") {
+      const reasonSuffix = bSnap.rejectionReason ? ` Причина: ${bSnap.rejectionReason}.` : "";
+      void emitCommercialNotification({
+        userId: bSnap.travelerId,
+        userUid: bSnap.travelerUid ?? bSnap.travelerId,
+        role: "traveler",
+        event: "booking_rejected",
+        title: `Бронювання ${bSnap.id} відхилено`,
+        body: `Власник відхилив заявку на «${listingTitle}» (${bSnap.from} — ${bSnap.to}).${reasonSuffix}`,
+        emailTo: traveler?.email,
+        link: "/trips",
+        bookingId: bSnap.id,
+      });
+      void emitCommercialNotification({
+        userId: bSnap.hostId,
+        userUid: bSnap.hostUid ?? bSnap.hostId,
+        role: "host",
+        event: "booking_rejected",
+        title: `Заявку ${bSnap.id} відхилено`,
+        body: `Заявку від ${travelerName} на «${listingTitle}» (${bSnap.from} — ${bSnap.to}) відхилено. Дати залишилися вільними.`,
+        emailTo: host?.email,
+        link: "/host/bookings",
+        bookingId: bSnap.id,
+      });
+    } else if (status === "cancelled") {
+      void emitCommercialNotification({
+        userId: bSnap.travelerId,
+        userUid: bSnap.travelerUid ?? bSnap.travelerId,
+        role: "traveler",
+        event: "booking_cancelled",
+        title: `Бронювання ${bSnap.id} скасовано`,
+        body: `Бронювання «${listingTitle}» (${bSnap.from} — ${bSnap.to}) скасовано.${cleanReason ? ` Причина: ${cleanReason}.` : ""}`,
+        emailTo: traveler?.email,
+        link: "/trips",
+        bookingId: bSnap.id,
+      });
+      void emitCommercialNotification({
+        userId: bSnap.hostId,
+        userUid: bSnap.hostUid ?? bSnap.hostId,
+        role: "host",
+        event: "booking_cancelled",
+        title: `Бронювання ${bSnap.id} скасовано`,
+        body: `Бронювання гостя ${travelerName} на «${listingTitle}» (${bSnap.from} — ${bSnap.to}) скасовано. Дати знову вільні.`,
+        emailTo: host?.email,
+        link: "/host/bookings",
+        bookingId: bSnap.id,
+      });
+    } else if (status === "completed") {
+      void emitCommercialNotification({
+        userId: bSnap.travelerId,
+        userUid: bSnap.travelerUid ?? bSnap.travelerId,
+        role: "traveler",
+        event: "booking_completed",
+        title: `Поїздку ${bSnap.id} завершено`,
+        body: `Ваше проживання у «${listingTitle}» (${bSnap.from} — ${bSnap.to}) завершено. Ви можете залишити відгук про об'єкт.`,
+        emailTo: traveler?.email,
+        link: "/trips",
+        bookingId: bSnap.id,
+      });
+    }
+  }
+};
+
+export const rejectBooking = (id: string, reason?: string) => {
+  setBookingStatus(id, "rejected", reason !== undefined ? { reason } : undefined);
 };
 
 export const updateProfile = (
@@ -1771,20 +1913,40 @@ export const deleteListing = (id: string) => {
   }
 };
 
-export const toggleBlockedDate = (id: string, date: string) => {
+export const toggleBlockedDate = (id: string, date: string, reason?: string) => {
   assertCommercialWriteAllowed();
+  if (!isValidISODate(date)) {
+    throw new Error("Некоректний формат дати");
+  }
   let updated: Listing | undefined;
   setState((s) => {
     const target = s.listings.find((x) => x.id === id);
     if (!target) return s;
     assertCanManageListing(s, target);
+    const bookedConflicts = findBookedConflictsInDates(id, s.bookings, [date], {
+      includeTest: Boolean(target.isTest),
+    });
+    if (bookedConflicts.length > 0) {
+      throw new Error(
+        "Цю дату вже зайнято підтвердженим бронюванням — її не можна відкрити або перекрити вручну.",
+      );
+    }
+    const cleanReason = (reason ?? "").trim();
     return patchListing(s, id, (l) => {
+      const isCurrentlyBlocked = l.blockedDates.includes(date);
+      const nextReasons: Record<string, string> = { ...(l.blockedReasons ?? {}) };
+      if (isCurrentlyBlocked) {
+        delete nextReasons[date];
+      } else if (cleanReason) {
+        nextReasons[date] = cleanReason;
+      }
       updated = {
         ...l,
         updatedAt: now(),
-        blockedDates: l.blockedDates.includes(date)
+        blockedDates: isCurrentlyBlocked
           ? l.blockedDates.filter((d) => d !== date)
-          : [...l.blockedDates, date],
+          : [...l.blockedDates, date].sort(),
+        blockedReasons: nextReasons,
       };
       return updated;
     });
@@ -1792,6 +1954,116 @@ export const toggleBlockedDate = (id: string, date: string) => {
   if (canWriteSupabase() && updated) {
     void persistListing(updated, false).catch((err) => {
       reportAsyncError(err, "Не вдалося оновити календар");
+      void refreshFromSupabase();
+    });
+  }
+};
+
+/**
+ * Bulk-blocks or bulk-unblocks an arbitrary set of dates (period, full month, multiple months,
+ * or partial reopening inside a closed month).
+ * Confirmed bookings are ALWAYS preserved and returned in `skippedBooked` so the owner sees a clear warning.
+ */
+export function setBlockedDatesBatch(
+  id: string,
+  dates: string[],
+  action: "block" | "unblock",
+  reason?: string,
+): { changed: string[]; skippedBooked: string[] } {
+  assertCommercialWriteAllowed();
+  const uniqueValidDates = Array.from(new Set(dates.filter((d) => isValidISODate(d)))).sort();
+  if (uniqueValidDates.length === 0) {
+    return { changed: [], skippedBooked: [] };
+  }
+
+  let updated: Listing | undefined;
+  let changed: string[] = [];
+  let skippedBooked: string[] = [];
+
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) throw new Error("Об'єкт не знайдено");
+    assertCanManageListing(s, target);
+
+    const bookedConflicts = new Set(
+      findBookedConflictsInDates(id, s.bookings, uniqueValidDates, {
+        includeTest: Boolean(target.isTest),
+      }),
+    );
+    skippedBooked = uniqueValidDates.filter((d) => bookedConflicts.has(d));
+    const eligible = uniqueValidDates.filter((d) => !bookedConflicts.has(d));
+    if (eligible.length === 0) return s;
+
+    const cleanReason = (reason ?? "").trim();
+    return patchListing(s, id, (l) => {
+      const blockedSet = new Set(l.blockedDates);
+      const nextReasons: Record<string, string> = { ...(l.blockedReasons ?? {}) };
+      const touched: string[] = [];
+
+      if (action === "block") {
+        for (const d of eligible) {
+          const prevReason = nextReasons[d] ?? "";
+          if (!blockedSet.has(d) || (cleanReason && prevReason !== cleanReason)) {
+            touched.push(d);
+          }
+          blockedSet.add(d);
+          if (cleanReason) {
+            nextReasons[d] = cleanReason;
+          }
+        }
+      } else {
+        for (const d of eligible) {
+          if (blockedSet.has(d)) {
+            blockedSet.delete(d);
+            delete nextReasons[d];
+            touched.push(d);
+          }
+        }
+      }
+
+      changed = touched;
+      if (touched.length === 0) return l;
+
+      updated = {
+        ...l,
+        updatedAt: now(),
+        blockedDates: Array.from(blockedSet).sort(),
+        blockedReasons: nextReasons,
+      };
+      return updated;
+    });
+  });
+
+  if (canWriteSupabase() && updated) {
+    void persistListing(updated, false).catch((err) => {
+      reportAsyncError(err, "Не вдалося оновити доступність календаря");
+      void refreshFromSupabase();
+    });
+  }
+
+  return { changed, skippedBooked };
+}
+
+/** Updates the listing's standard nightly price for future bookings without touching existing bookings. */
+export const setBasePrice = (id: string, price: number) => {
+  assertCommercialWriteAllowed();
+  const cleanPrice = Math.round(Number(price));
+  if (!Number.isFinite(cleanPrice) || cleanPrice < 1) {
+    throw new Error("Ціна за ніч має бути додатною сумою");
+  }
+  let updated: Listing | undefined;
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) return s;
+    assertCanManageListing(s, target);
+    return patchListing(s, id, (l) => {
+      updated = { ...l, updatedAt: now(), price: cleanPrice };
+      return updated;
+    });
+  });
+  if (canWriteSupabase() && updated) {
+    void persistListing(updated, false).catch((err) => {
+      reportAsyncError(err, "Не вдалося оновити стандартну ціну");
       void refreshFromSupabase();
     });
   }
@@ -1817,15 +2089,67 @@ export const setSeasonal = (id: string, seasonal: SeasonalPrice[]) => {
   }
 };
 
+/** Adds or updates a single-date (`from === to`) or period (`from <= to`) custom price rule. */
+export function upsertSeasonalPrice(
+  id: string,
+  entry: { id?: string; from: string; to: string; price: number; label?: string },
+): SeasonalPrice {
+  assertCommercialWriteAllowed();
+  if (!isValidISODate(entry.from) || !isValidISODate(entry.to) || entry.from > entry.to) {
+    throw new Error("Вкажіть коректну дату або період (початок не може бути пізніше кінця)");
+  }
+  const cleanPrice = Math.round(Number(entry.price));
+  if (!Number.isFinite(cleanPrice) || cleanPrice < 1) {
+    throw new Error("Ціна за ніч має бути додатною сумою");
+  }
+  const cleanLabel = entry.label?.trim();
+  const nextRule: SeasonalPrice = {
+    id: entry.id || uid("sp"),
+    from: entry.from,
+    to: entry.to,
+    price: cleanPrice,
+    ...(cleanLabel ? { label: cleanLabel } : {}),
+  };
+
+  let updated: Listing | undefined;
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) throw new Error("Об'єкт не знайдено");
+    assertCanManageListing(s, target);
+    return patchListing(s, id, (l) => {
+      // Replace existing rule with same ID or exact same [from, to] interval
+      const filtered = l.seasonal.filter(
+        (sp) => sp.id !== nextRule.id && !(sp.from === nextRule.from && sp.to === nextRule.to),
+      );
+      updated = {
+        ...l,
+        updatedAt: now(),
+        seasonal: [...filtered, nextRule].sort((a, b) => a.from.localeCompare(b.from)),
+      };
+      return updated;
+    });
+  });
+
+  if (canWriteSupabase() && updated) {
+    void persistListing(updated, false).catch((err) => {
+      reportAsyncError(err, "Не вдалося зберегти ціну на обрані дати");
+      void refreshFromSupabase();
+    });
+  }
+
+  return nextRule;
+}
+
 export const setMinNights = (id: string, minNights: number) => {
   assertCommercialWriteAllowed();
+  const safeMin = Math.max(1, Math.min(90, Math.round(Number(minNights) || 1)));
   let updated: Listing | undefined;
   setState((s) => {
     const target = s.listings.find((x) => x.id === id);
     if (!target) return s;
     assertCanManageListing(s, target);
     return patchListing(s, id, (l) => {
-      updated = { ...l, updatedAt: now(), minNights };
+      updated = { ...l, updatedAt: now(), minNights: safeMin };
       return updated;
     });
   });
@@ -3433,6 +3757,7 @@ export async function emitCommercialNotification(input: {
   body: string;
   emailTo?: string | undefined;
   link?: string | undefined;
+  bookingId?: string | undefined;
 }): Promise<AppNotification> {
   let emailStatus: AppNotification["emailStatus"] = "not_applicable";
   if (input.emailTo && input.emailTo.includes("@") && !isTestEnvironment()) {
@@ -3461,6 +3786,7 @@ export async function emitCommercialNotification(input: {
     read: false,
     createdAt: now(),
     ...(input.link ? { link: input.link } : {}),
+    ...(input.bookingId ? { bookingId: input.bookingId } : {}),
   };
 
   setState((s) => ({
@@ -3472,6 +3798,23 @@ export async function emitCommercialNotification(input: {
     void persistAppNotification(notif);
   }
   return notif;
+}
+
+export function markSingleNotificationRead(notificationId: string) {
+  let changed = false;
+  setState((s) => {
+    const next = (s.notifications ?? []).map((n) => {
+      if (n.id === notificationId && !n.read) {
+        changed = true;
+        return { ...n, read: true };
+      }
+      return n;
+    });
+    return changed ? { ...s, notifications: next } : s;
+  });
+  if (canWriteSupabase() && changed) {
+    void persistNotificationsRead([notificationId]).catch(() => {});
+  }
 }
 
 export function markAppNotificationsRead(userId: string) {

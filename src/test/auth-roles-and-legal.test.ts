@@ -7,8 +7,11 @@ import {
   SITE_PRODUCTION_AUTH_ORIGIN,
 } from "@/lib/site-config";
 import {
+  clearAuthProviderAvailabilityCache,
   consumePendingOAuthRole,
   consumeUrlAuthFeedback,
+  fetchAuthProviderAvailability,
+  formatAuthError,
   sanitizeRegistrableRole,
   savePendingOAuthRole,
   toAuthUser,
@@ -400,5 +403,101 @@ describe("ROVVELA — Legal Documents, Google Auth, Redirects & Three Roles", ()
     expect(sql).toContain("notify pgrst, 'reload schema'");
     expect(sql).not.toMatch(/disable row level security/i);
     expect(sql).not.toMatch(/delete\s+from\s+public\.profiles/i);
+  });
+
+  it("8. Supports Google, Apple, and Facebook via Supabase Auth with fresh availability check and OAuth identity handling", async () => {
+    const accountPagesSrc = readFileSync(
+      path.join(ROOT, "src/modules/travel/pages/AccountPages.tsx"),
+      "utf8",
+    );
+    expect(accountPagesSrc).toContain("Увійти через Google");
+    expect(accountPagesSrc).toContain("Увійти через Apple");
+    expect(accountPagesSrc).toContain("Увійти через Facebook");
+    expect(accountPagesSrc).toContain("loginWithGoogle");
+    expect(accountPagesSrc).toContain("loginWithApple");
+    expect(accountPagesSrc).toContain("loginWithFacebook");
+
+    const supabaseSrc = readFileSync(path.join(ROOT, "src/lib/supabase.ts"), "utf8");
+    expect(supabaseSrc).toContain("fetchAuthProviderAvailability(true)");
+    expect(supabaseSrc).toContain('scopes: "name email"');
+    expect(supabaseSrc).toContain('scopes: "email,public_profile"');
+    expect(supabaseSrc).toContain('prompt: "select_account"');
+
+    // Apple OAuth user with given_name/family_name and Private Relay email is verified cleanly
+    const appleUser = toAuthUser({
+      id: "u-apple-1",
+      email: "hidden@privaterelay.appleid.com",
+      app_metadata: { provider: "apple" },
+      user_metadata: { given_name: "Олександр", family_name: "Мельник" },
+    } as never);
+    expect(appleUser?.displayName).toBe("Олександр Мельник");
+    expect(appleUser?.emailVerified).toBe(true);
+
+    // Facebook OAuth user without email still authenticates cleanly as OAuth identity
+    const fbUser = toAuthUser({
+      id: "u-fb-1",
+      email: null,
+      app_metadata: { provider: "facebook" },
+      user_metadata: { full_name: "Марія Коваль", picture: "https://example.com/fb.jpg" },
+    } as never);
+    expect(fbUser?.displayName).toBe("Марія Коваль");
+    expect(fbUser?.photoURL).toBe("https://example.com/fb.jpg");
+    expect(fbUser?.emailVerified).toBe(true);
+
+    // Email + password signup without email_confirmed_at remains strictly unverified
+    const unconfirmedEmailUser = toAuthUser({
+      id: "u-email-1",
+      email: "pending@example.com",
+      email_confirmed_at: null,
+      app_metadata: { provider: "email" },
+      user_metadata: { full_name: "Pending User" },
+    } as never);
+    expect(unconfirmedEmailUser?.emailVerified).toBe(false);
+
+    // Fresh availability check picks up newly enabled Google/Apple/Facebook without stale caching
+    const origFetch = globalThis.fetch;
+    const origWinCfg = window.__ROVVELA_PUBLIC_CONFIG__;
+    try {
+      clearAuthProviderAvailabilityCache();
+      window.__ROVVELA_PUBLIC_CONFIG__ = {
+        supabaseUrl: "https://rovvela-test.supabase.co",
+        supabasePublishableKey: "sb_publishable_test",
+      };
+      let enabled = false;
+      globalThis.fetch = (async () =>
+        new Response(
+          JSON.stringify({
+            external: { email: true, google: enabled, apple: enabled, facebook: enabled },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        )) as typeof fetch;
+
+      const before = await fetchAuthProviderAvailability(true);
+      expect(before.loaded).toBe(true);
+      expect(before.google).toBe(false);
+      expect(before.apple).toBe(false);
+      expect(before.facebook).toBe(false);
+
+      enabled = true;
+      const after = await fetchAuthProviderAvailability(true);
+      expect(after.loaded).toBe(true);
+      expect(after.google).toBe(true);
+      expect(after.apple).toBe(true);
+      expect(after.facebook).toBe(true);
+    } finally {
+      clearAuthProviderAvailabilityCache();
+      if (origWinCfg) {
+        window.__ROVVELA_PUBLIC_CONFIG__ = origWinCfg;
+      } else {
+        delete window.__ROVVELA_PUBLIC_CONFIG__;
+      }
+      globalThis.fetch = origFetch;
+    }
+
+    // OAuth error messages format cleanly in Ukrainian
+    expect(formatAuthError(new Error("redirect_uri_mismatch"))).toContain("Redirect URI");
+    expect(formatAuthError(new Error("Unsupported provider: provider is not enabled"))).toContain(
+      "Supabase Authentication",
+    );
   });
 });

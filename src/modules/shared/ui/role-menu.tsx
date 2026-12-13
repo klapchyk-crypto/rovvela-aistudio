@@ -28,10 +28,8 @@ export function RoleMenu({ compact = false, className }: { compact?: boolean; cl
     setBusy(true);
     try {
       await loginWithGoogle();
-      toast.success("Вхід виконано успішно");
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Не вдалося увійти через Google");
-    } finally {
       setBusy(false);
     }
   };
@@ -66,23 +64,26 @@ export function RoleMenu({ compact = false, className }: { compact?: boolean; cl
               ? session.emailVerified
                 ? session.email
                 : `${session.email ?? ""} · очікує підтвердження`
-              : "Увійдіть за email або через Google"}
+              : "Увійдіть через Email, Google, Apple або Facebook"}
           </div>
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
 
         {!session.uid ? (
           <>
+            <DropdownMenuItem onSelect={() => void navigate({ to: "/login" })}>
+              <Compass className="size-4" />
+              <span className="flex-1">
+                Вхід або реєстрація
+                <span className="block text-[11px] text-muted-foreground">Email, Google, Apple, Facebook</span>
+              </span>
+            </DropdownMenuItem>
             <DropdownMenuItem disabled={busy} onSelect={() => void handleGoogleSignIn()}>
               <LogIn className="size-4" />
               <span className="flex-1">
                 Увійти через Google
-                <span className="block text-[11px] text-muted-foreground">Supabase Auth</span>
+                <span className="block text-[11px] text-muted-foreground">Швидкий вхід через Supabase Auth</span>
               </span>
-            </DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => void navigate({ to: "/login" })}>
-              <Compass className="size-4" />
-              <span className="flex-1">Вхід або реєстрація за email</span>
             </DropdownMenuItem>
           </>
         ) : !session.emailVerified ? (

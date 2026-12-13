@@ -142,22 +142,32 @@ function mapListingRows(
   for (const sp of seasonalRows) {
     const lid = String(sp["listing_id"] ?? "");
     const list = seasonalByListing.get(lid) ?? [];
+    const label = typeof sp["label"] === "string" && sp["label"].trim() ? sp["label"].trim() : undefined;
     list.push({
       id: String(sp["id"] ?? ""),
       from: String(sp["start_date"] ?? "").slice(0, 10),
       to: String(sp["end_date"] ?? "").slice(0, 10),
       price: Number(sp["nightly_price"] ?? 0),
+      ...(label ? { label } : {}),
     });
     seasonalByListing.set(lid, list);
   }
 
   const blockedByListing = new Map<string, string[]>();
+  const blockedReasonsByListing = new Map<string, Record<string, string>>();
   for (const av of availabilityRows) {
     if (av["status"] !== "blocked") continue;
     const lid = String(av["listing_id"] ?? "");
+    const day = String(av["day"] ?? "").slice(0, 10);
     const list = blockedByListing.get(lid) ?? [];
-    list.push(String(av["day"] ?? "").slice(0, 10));
+    if (!list.includes(day)) list.push(day);
     blockedByListing.set(lid, list);
+    const reason = typeof av["reason"] === "string" ? av["reason"].trim() : "";
+    if (reason) {
+      const reasons = blockedReasonsByListing.get(lid) ?? {};
+      reasons[day] = reason;
+      blockedReasonsByListing.set(lid, reasons);
+    }
   }
 
   return listingRows.map((row) => {
@@ -167,6 +177,8 @@ function mapListingRows(
       .sort((a, b) => a.sort - b.sort)
       .map((p) => resolveListingPhotoUrl(p.url, category));
     const hostUid = typeof row["host_auth_uid"] === "string" ? row["host_auth_uid"] : undefined;
+
+    const blockedReasons = blockedReasonsByListing.get(id);
 
     return {
       id,
@@ -210,6 +222,7 @@ function mapListingRows(
       checkIn: String(row["check_in_time"] ?? "15:00"),
       checkOut: String(row["check_out_time"] ?? "11:00"),
       blockedDates: blockedByListing.get(id) ?? [],
+      ...(blockedReasons ? { blockedReasons } : {}),
       seasonal: seasonalByListing.get(id) ?? [],
       rating: Number(row["rating"] ?? 0),
       reviewsCount: Number(row["reviews_count"] ?? 0),
@@ -249,6 +262,7 @@ function mapBookingRow(row: Record<string, unknown>): Booking {
       : {}),
     status: String(row["status"] ?? "pending") as BookingStatus,
     createdAt: String(row["created_at"] ?? nowIso()),
+    ...(typeof row["expires_at"] === "string" ? { expiresAt: row["expires_at"] } : {}),
     paymentStatus: String(row["payment_status"] ?? "unpaid") as NonNullable<Booking["paymentStatus"]>,
     ...(typeof row["payment_order_id"] === "string"
       ? { paymentOrderId: row["payment_order_id"] }
@@ -265,6 +279,9 @@ function mapBookingRow(row: Record<string, unknown>): Booking {
     ...(row["refund_amount"] != null ? { refundAmount: Number(row["refund_amount"]) } : {}),
     ...(typeof row["refund_ref"] === "string" ? { refundRef: row["refund_ref"] } : {}),
     ...(typeof row["refund_reason"] === "string" ? { refundReason: row["refund_reason"] } : {}),
+    ...(String(row["status"] ?? "") === "rejected" && typeof row["refund_reason"] === "string"
+      ? { rejectionReason: row["refund_reason"] }
+      : {}),
     ...(row["is_test"] ? { isTest: true } : {}),
   };
 }
@@ -1115,7 +1132,7 @@ export async function persistListing(
       listing.seasonal.map((sp) => ({
         id: sp.id,
         listing_id: listing.id,
-        label: "Сезонна ціна",
+        label: sp.label?.trim() || (sp.from === sp.to ? "Ціна на дату" : "Сезонна ціна"),
         start_date: sp.from,
         end_date: sp.to,
         nightly_price: sp.price,
@@ -1130,15 +1147,28 @@ export async function persistListing(
     .eq("listing_id", listing.id)
     .eq("status", "blocked");
   if (listing.blockedDates.length > 0) {
-    await client.from("availability").upsert(
-      listing.blockedDates.map((day) => ({
-        listing_id: listing.id,
-        day,
-        status: "blocked",
-        host_auth_uid: listing.hostUid ?? null,
-      })),
-      { onConflict: "listing_id,day", ignoreDuplicates: true },
-    );
+    const withReasonRows = listing.blockedDates.map((day) => ({
+      listing_id: listing.id,
+      day,
+      status: "blocked",
+      host_auth_uid: listing.hostUid ?? null,
+      reason: listing.blockedReasons?.[day] ?? "",
+    }));
+    const { error: avErr } = await client
+      .from("availability")
+      .upsert(withReasonRows, { onConflict: "listing_id,day", ignoreDuplicates: true });
+    // Graceful fallback if migration 0011 (`availability.reason`) has not been applied yet
+    if (avErr && /reason|schema cache|column/i.test(avErr.message)) {
+      await client.from("availability").upsert(
+        listing.blockedDates.map((day) => ({
+          listing_id: listing.id,
+          day,
+          status: "blocked",
+          host_auth_uid: listing.hostUid ?? null,
+        })),
+        { onConflict: "listing_id,day", ignoreDuplicates: true },
+      );
+    }
   }
 
   if (notice) {
@@ -1223,28 +1253,63 @@ export async function persistBookingStatus(
       p_refund_reason: booking.refundReason ?? null,
     });
     if (error) throw new Error(error.message);
+  } else if (status === "rejected") {
+    const reasonText = booking.rejectionReason ?? booking.refundReason ?? "Відхилено власником";
+    const { error } = await client.rpc("reject_booking_atomic", {
+      p_booking_id: booking.id,
+      p_reason: reasonText,
+    });
+    if (error) {
+      // Fallback if migration 0011 has not yet been applied in Supabase
+      if (/Could not find the function|reject_booking_atomic|PGRST202/i.test(error.message)) {
+        const fb = await client.rpc("cancel_booking_atomic", {
+          p_booking_id: booking.id,
+          p_refund_amount: 0,
+          p_refund_ref: null,
+          p_refund_reason: reasonText,
+        });
+        if (fb.error) throw new Error(fb.error.message);
+      } else {
+        throw new Error(error.message);
+      }
+    }
+  } else if (status === "confirmed") {
+    const { error: rpcError } = await client.rpc("confirm_booking_atomic", {
+      p_booking_id: booking.id,
+    });
+    if (rpcError) {
+      if (/Could not find the function|confirm_booking_atomic|PGRST202/i.test(rpcError.message)) {
+        const { error } = await client
+          .from("bookings")
+          .update({ status: "confirmed" })
+          .eq("id", booking.id);
+        if (error) throw new Error(error.message);
+
+        if (!booking.isTest) {
+          const days: Record<string, unknown>[] = [];
+          for (let i = 0; i < booking.nights; i += 1) {
+            days.push({
+              listing_id: booking.listingId,
+              day: addDays(booking.from, i),
+              status: "booked",
+              booking_id: booking.id,
+              host_auth_uid: booking.hostUid ?? null,
+            });
+          }
+          if (days.length > 0) {
+            await client.from("availability").upsert(days, { onConflict: "listing_id,day" });
+          }
+        }
+      } else {
+        throw new Error(rpcError.message);
+      }
+    }
   } else {
     const { error } = await client
       .from("bookings")
       .update({ status })
       .eq("id", booking.id);
     if (error) throw new Error(error.message);
-
-    if (status === "confirmed" && !booking.isTest) {
-      const days: Record<string, unknown>[] = [];
-      for (let i = 0; i < booking.nights; i += 1) {
-        days.push({
-          listing_id: booking.listingId,
-          day: addDays(booking.from, i),
-          status: "booked",
-          booking_id: booking.id,
-          host_auth_uid: booking.hostUid ?? null,
-        });
-      }
-      if (days.length > 0) {
-        await client.from("availability").upsert(days, { onConflict: "listing_id,day" });
-      }
-    }
   }
 
   if (auditEntry) {
