@@ -8,6 +8,7 @@
 
 export const SITE_BRAND = "ROVVELA";
 export const SITE_CANONICAL_ORIGIN = "https://rovvela.com";
+export const SITE_PRODUCTION_AUTH_ORIGIN = "https://rovvela-aistudio.netlify.app";
 export const SITE_WWW_HOST = "www.rovvela.com";
 
 export const SITE_EMAILS = {
@@ -21,6 +22,23 @@ function normalizeOrigin(raw: string | undefined): string {
   if (!raw) return "";
   const trimmed = raw.trim().replace(/\/+$/, "");
   return /^https?:\/\/[^/\s]+$/i.test(trimmed) ? trimmed : "";
+}
+
+export function isLocalOrigin(origin: string): boolean {
+  try {
+    const { hostname } = new URL(origin);
+    const lower = hostname.toLowerCase();
+    return (
+      lower === "localhost" ||
+      lower === "127.0.0.1" ||
+      lower === "::1" ||
+      lower === "[::1]" ||
+      lower === "0.0.0.0" ||
+      lower.endsWith(".localhost")
+    );
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -53,21 +71,73 @@ export function buildCanonicalUrl(pathname = "/"): string {
   return `${base}${normalizedPath}`;
 }
 
+export interface ResolveAuthOriginOptions {
+  browserOrigin?: string;
+  configuredOrigin?: string;
+  isProd?: boolean;
+}
+
+/**
+ * Resolves the origin for Supabase Auth callbacks (email verification, OAuth, password recovery).
+ *
+ * - On any live HTTPS deployment (e.g. https://rovvela-aistudio.netlify.app or https://rovvela.com),
+ *   uses the active browser origin.
+ * - During local development (non-production builds on localhost / 127.0.0.1), preserves localhost.
+ * - In production builds, strictly forbids localhost/127.0.0.1 and falls back to a configured
+ *   non-local origin or https://rovvela-aistudio.netlify.app.
+ */
+export function resolveAuthOrigin(options?: ResolveAuthOriginOptions): string {
+  const isProd =
+    options?.isProd ??
+    Boolean(
+      typeof import.meta !== "undefined" &&
+        import.meta.env?.PROD &&
+        import.meta.env?.MODE !== "test",
+    );
+
+  const browserOrigin = normalizeOrigin(
+    options?.browserOrigin !== undefined
+      ? options.browserOrigin
+      : typeof window !== "undefined"
+        ? window.location?.origin
+        : undefined,
+  );
+
+  if (browserOrigin) {
+    if (!isLocalOrigin(browserOrigin)) {
+      return browserOrigin;
+    }
+    if (!isProd) {
+      return browserOrigin;
+    }
+  }
+
+  const configuredOrigin =
+    options?.configuredOrigin !== undefined
+      ? normalizeOrigin(options.configuredOrigin)
+      : normalizeOrigin(
+          typeof import.meta !== "undefined" && import.meta.env
+            ? (import.meta.env.VITE_APP_URL as string | undefined)
+            : undefined,
+        ) ||
+        normalizeOrigin(
+          typeof process !== "undefined" && process.env
+            ? process.env["APP_URL"] || process.env["VITE_APP_URL"]
+            : undefined,
+        );
+
+  if (configuredOrigin && !isLocalOrigin(configuredOrigin)) {
+    return configuredOrigin;
+  }
+
+  return SITE_PRODUCTION_AUTH_ORIGIN;
+}
+
 /**
  * Resolves the safe runtime redirect URL for Supabase Auth callbacks
  * (OAuth login, email confirmation, password recovery).
- *
- * Uses the active browser origin when available so localhost, Netlify preview URLs,
- * and the future https://rovvela.com domain all work seamlessly without redirecting
- * preview sessions to an unconnected domain.
  */
-export function getAuthRedirectUrl(pathname = "/login"): string | undefined {
+export function getAuthRedirectUrl(pathname = "/login"): string {
   const normalizedPath = pathname.startsWith("/") ? pathname : `/${pathname}`;
-  if (typeof window !== "undefined" && window.location?.origin) {
-    const browserOrigin = normalizeOrigin(window.location.origin);
-    if (browserOrigin) {
-      return `${browserOrigin}${normalizedPath}`;
-    }
-  }
-  return buildCanonicalUrl(normalizedPath);
+  return `${resolveAuthOrigin()}${normalizedPath}`;
 }

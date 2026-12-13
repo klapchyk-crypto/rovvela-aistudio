@@ -180,6 +180,9 @@ export function formatAuthError(err: unknown): string {
   if (lower.includes("provider is not enabled")) {
     return "Вхід через Google ще не активовано у налаштуваннях Supabase Authentication.";
   }
+  if (lower.includes("otp_expired") || lower.includes("invalid or has expired")) {
+    return "Посилання для підтвердження недійсне або його термін дії минув. Надішліть лист повторно.";
+  }
   if (lower.includes("network") || lower.includes("failed to fetch")) {
     return "Помилка мережі. Перевірте інтернет-з'єднання та налаштування Supabase.";
   }
@@ -316,6 +319,29 @@ export function subscribeAuthState(
 
   const attach = (client: SupabaseClient) => {
     if (disposed) return;
+
+    // Also support token_hash confirmation/recovery links if configured in Supabase Email Templates
+    if (typeof window !== "undefined" && window.location.search) {
+      const params = new URLSearchParams(window.location.search);
+      const tokenHash = params.get("token_hash");
+      const otpType = params.get("type");
+      if (
+        tokenHash &&
+        (otpType === "signup" ||
+          otpType === "email" ||
+          otpType === "recovery" ||
+          otpType === "invite" ||
+          otpType === "magiclink")
+      ) {
+        params.delete("token_hash");
+        params.delete("type");
+        const nextSearch = params.toString();
+        const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`;
+        window.history.replaceState({}, "", cleanUrl);
+        void client.auth.verifyOtp({ token_hash: tokenHash, type: otpType });
+      }
+    }
+
     void client.auth.getSession().then(({ data }) => {
       if (!disposed) {
         callback(toAuthUser(data.session?.user), data.session ?? null);

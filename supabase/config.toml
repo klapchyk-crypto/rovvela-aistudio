@@ -1,4 +1,4 @@
-# ROVELA NEXT — Supabase CLI configuration
+# ROVVELA NEXT — Supabase CLI configuration
 # Replace project_id or link your own Supabase project via:
 #   npx supabase link --project-ref <YOUR_PROJECT_REF>
 project_id = "rovela-next"
@@ -12,8 +12,12 @@ max_rows = 1000
 
 [auth]
 enabled = true
-site_url = "http://localhost:3000"
-additional_redirect_urls = ["https://localhost:3000"]
+site_url = "https://rovvela-aistudio.netlify.app"
+additional_redirect_urls = [
+  "https://rovvela-aistudio.netlify.app/**",
+  "https://rovvela.com/**",
+  "http://localhost:3000/**",
+]
 enable_signup = true
 
 [storage]
