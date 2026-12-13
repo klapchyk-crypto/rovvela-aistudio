@@ -14,7 +14,11 @@ import {
   searchUkraineLocations,
 } from "../modules/shared/ukraine-geo";
 import { getPgAdmin, getPlatformModeFlags, isPgAdminConfigured } from "./pg-admin";
-import { getSupabaseAdmin, isSupabaseServerConfigured } from "./supabase-admin";
+import {
+  getPublicSupabaseRuntimeConfig,
+  getSupabaseAdmin,
+  isSupabaseServerConfigured,
+} from "./supabase-admin";
 import { verifyBearerAuth } from "./supabase-auth-verify";
 import {
   createPaymentStore,
@@ -659,6 +663,11 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
       persistent: store.getMeta().persistent,
       ts: new Date().toISOString(),
     });
+  }
+
+  if (path === "/api/public-config" && method === "GET") {
+    const pub = getPublicSupabaseRuntimeConfig();
+    return json(pub, 200, { "cache-control": "no-store" });
   }
 
   if (path === "/api/system/integrations" && method === "GET") {

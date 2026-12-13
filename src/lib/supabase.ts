@@ -9,31 +9,103 @@ export interface SupabaseAuthUser {
   photoURL: string | null;
 }
 
-const SUPABASE_URL = (import.meta.env["VITE_SUPABASE_URL"] ?? "").trim();
-const SUPABASE_PUBLISHABLE_KEY = (
-  import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ??
-  import.meta.env["VITE_SUPABASE_ANON_KEY"] ??
-  ""
+interface PublicRuntimeSupabaseConfig {
+  supabaseUrl?: string;
+  supabasePublishableKey?: string;
+}
+
+declare global {
+  interface Window {
+    __ROVVELA_PUBLIC_CONFIG__?: PublicRuntimeSupabaseConfig;
+  }
+}
+
+const BUILD_SUPABASE_URL = String(import.meta.env.VITE_SUPABASE_URL ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+const BUILD_SUPABASE_PUBLISHABLE_KEY = String(
+  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? import.meta.env.VITE_SUPABASE_ANON_KEY ?? "",
 ).trim();
 
+let runtimeSupabaseConfig: PublicRuntimeSupabaseConfig | null = null;
+let runtimeFetchPromise: Promise<void> | null = null;
 let browserClient: SupabaseClient | null = null;
+let browserClientCacheKey = "";
 
-export function isSupabaseConfigured(): boolean {
+function isValidPublicSupabaseUrl(url: string): boolean {
   return Boolean(
-    SUPABASE_URL &&
-      SUPABASE_PUBLISHABLE_KEY &&
-      /^https?:\/\//i.test(SUPABASE_URL),
+    url &&
+      /^https?:\/\/[^/\s]+/i.test(url) &&
+      !/\.lovable\.cloud(?:\/|$)/i.test(url),
   );
 }
 
+function resolvePublicSupabaseConfig(): { url: string; key: string } {
+  const winCfg =
+    typeof window !== "undefined" ? window.__ROVVELA_PUBLIC_CONFIG__ : undefined;
+  const runtimeUrl = String(
+    runtimeSupabaseConfig?.supabaseUrl ?? winCfg?.supabaseUrl ?? "",
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const runtimeKey = String(
+    runtimeSupabaseConfig?.supabasePublishableKey ?? winCfg?.supabasePublishableKey ?? "",
+  ).trim();
+
+  // Prefer runtime SSR/API config if valid, then Vite build-time env vars
+  if (isValidPublicSupabaseUrl(runtimeUrl) && runtimeKey) {
+    return { url: runtimeUrl, key: runtimeKey };
+  }
+  if (isValidPublicSupabaseUrl(BUILD_SUPABASE_URL) && BUILD_SUPABASE_PUBLISHABLE_KEY) {
+    return { url: BUILD_SUPABASE_URL, key: BUILD_SUPABASE_PUBLISHABLE_KEY };
+  }
+  return { url: "", key: "" };
+}
+
+export async function ensurePublicSupabaseConfigLoaded(): Promise<boolean> {
+  if (isSupabaseConfigured()) return true;
+  if (typeof window === "undefined" || import.meta.env.MODE === "test") {
+    return false;
+  }
+  if (!runtimeFetchPromise) {
+    runtimeFetchPromise = fetch("/api/public-config", { cache: "no-store" })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as PublicRuntimeSupabaseConfig;
+        if (data?.supabaseUrl && data?.supabasePublishableKey) {
+          runtimeSupabaseConfig = {
+            supabaseUrl: data.supabaseUrl.trim().replace(/\/+$/, ""),
+            supabasePublishableKey: data.supabasePublishableKey.trim(),
+          };
+          if (typeof window !== "undefined") {
+            window.__ROVVELA_PUBLIC_CONFIG__ = runtimeSupabaseConfig;
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        runtimeFetchPromise = null;
+      });
+  }
+  await runtimeFetchPromise;
+  return isSupabaseConfigured();
+}
+
+export function isSupabaseConfigured(): boolean {
+  const { url, key } = resolvePublicSupabaseConfig();
+  return Boolean(isValidPublicSupabaseUrl(url) && key);
+}
+
 export function getSupabaseUrl(): string {
-  return SUPABASE_URL;
+  return resolvePublicSupabaseConfig().url;
 }
 
 export function getSupabaseBrowserClient(): SupabaseClient | null {
-  if (!isSupabaseConfigured()) return null;
-  if (!browserClient) {
-    browserClient = createClient(SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, {
+  const { url, key } = resolvePublicSupabaseConfig();
+  if (!isValidPublicSupabaseUrl(url) || !key) return null;
+  const cacheKey = `${url}::${key.slice(0, 16)}`;
+  if (!browserClient || browserClientCacheKey !== cacheKey) {
+    browserClient = createClient(url, key, {
       auth: {
         persistSession: typeof window !== "undefined",
         autoRefreshToken: typeof window !== "undefined",
@@ -41,6 +113,7 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
         flowType: "pkce",
       },
     });
+    browserClientCacheKey = cacheKey;
   }
   return browserClient;
 }
@@ -66,8 +139,12 @@ export function toAuthUser(user: SupaUser | null | undefined): SupabaseAuthUser 
   };
 }
 
-function requireClient(): SupabaseClient {
-  const client = getSupabaseBrowserClient();
+async function requireClient(): Promise<SupabaseClient> {
+  let client = getSupabaseBrowserClient();
+  if (!client) {
+    await ensurePublicSupabaseConfigLoaded();
+    client = getSupabaseBrowserClient();
+  }
   if (!client) {
     throw new Error(
       "Supabase ще не підключено. Додайте VITE_SUPABASE_URL та VITE_SUPABASE_PUBLISHABLE_KEY у змінні середовища.",
@@ -110,7 +187,7 @@ export function formatAuthError(err: unknown): string {
 }
 
 export async function signInWithGoogle(): Promise<void> {
-  const client = requireClient();
+  const client = await requireClient();
   const redirectTo = getAuthRedirectUrl("/login");
   const { error } = await client.auth.signInWithOAuth({
     provider: "google",
@@ -134,7 +211,7 @@ export async function registerWithEmail(
   if (password.length < 8) {
     throw new Error("Пароль має містити щонайменше 8 символів.");
   }
-  const client = requireClient();
+  const client = await requireClient();
   const emailRedirectTo = getAuthRedirectUrl("/login");
 
   const { data, error } = await client.auth.signUp({
@@ -159,7 +236,7 @@ export async function signInWithEmail(
   email: string,
   password: string,
 ): Promise<SupabaseAuthUser | null> {
-  const client = requireClient();
+  const client = await requireClient();
   const { data, error } = await client.auth.signInWithPassword({
     email: email.trim().toLowerCase(),
     password,
@@ -171,7 +248,7 @@ export async function signInWithEmail(
 }
 
 export async function resendVerificationEmail(email?: string): Promise<boolean> {
-  const client = requireClient();
+  const client = await requireClient();
   const { data: userRes } = await client.auth.getUser();
   const targetEmail = (email ?? userRes.user?.email ?? "").trim();
   if (!targetEmail) {
@@ -197,7 +274,7 @@ export async function sendPasswordReset(email: string): Promise<void> {
   if (!cleanEmail) {
     throw new Error("Введіть електронну пошту.");
   }
-  const client = requireClient();
+  const client = await requireClient();
   const redirectTo = getAuthRedirectUrl("/login");
   const { error } = await client.auth.resetPasswordForEmail(
     cleanEmail,
@@ -234,22 +311,46 @@ export async function getCurrentAuthUser(): Promise<SupabaseAuthUser | null> {
 export function subscribeAuthState(
   callback: (user: SupabaseAuthUser | null, session: Session | null) => void,
 ): () => void {
+  let disposed = false;
+  let unsubscribeInner: (() => void) | null = null;
+
+  const attach = (client: SupabaseClient) => {
+    if (disposed) return;
+    void client.auth.getSession().then(({ data }) => {
+      if (!disposed) {
+        callback(toAuthUser(data.session?.user), data.session ?? null);
+      }
+    });
+    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
+      if (!disposed) {
+        callback(toAuthUser(session?.user), session ?? null);
+      }
+    });
+    unsubscribeInner = () => sub.subscription.unsubscribe();
+  };
+
   const client = getSupabaseBrowserClient();
-  if (!client) {
-    queueMicrotask(() => callback(null, null));
-    return () => {};
+  if (client) {
+    attach(client);
+  } else if (typeof window !== "undefined" && import.meta.env.MODE !== "test") {
+    void ensurePublicSupabaseConfigLoaded().then((ready) => {
+      if (disposed) return;
+      const hydratedClient = ready ? getSupabaseBrowserClient() : null;
+      if (hydratedClient) {
+        attach(hydratedClient);
+      } else {
+        callback(null, null);
+      }
+    });
+  } else {
+    queueMicrotask(() => {
+      if (!disposed) callback(null, null);
+    });
   }
 
-  void client.auth.getSession().then(({ data }) => {
-    callback(toAuthUser(data.session?.user), data.session ?? null);
-  });
-
-  const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
-    callback(toAuthUser(session?.user), session ?? null);
-  });
-
   return () => {
-    sub.subscription.unsubscribe();
+    disposed = true;
+    unsubscribeInner?.();
   };
 }
 

@@ -30,7 +30,7 @@ function normalizeOrigin(raw: string | undefined): string {
 export function getCanonicalOrigin(): string {
   const viteOrigin =
     typeof import.meta !== "undefined" && import.meta.env
-      ? normalizeOrigin(import.meta.env["VITE_APP_URL"] as string | undefined)
+      ? normalizeOrigin(import.meta.env.VITE_APP_URL as string | undefined)
       : "";
   if (viteOrigin) return viteOrigin;
 

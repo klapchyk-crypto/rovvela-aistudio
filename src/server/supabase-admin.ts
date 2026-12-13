@@ -3,16 +3,33 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 let adminClient: SupabaseClient | null = null;
 let cachedConfigKey = "";
 
+function isStaleLovableUrl(url: string): boolean {
+  return /\.lovable\.cloud(?:\/|$)/i.test(url);
+}
+
 export function getSupabaseServerUrl(): string {
-  const viteUrl = process.env["VITE_SUPABASE_URL"]?.trim() || "";
-  const srvUrl = process.env["SUPABASE_URL"]?.trim() || "";
-  if (viteUrl && /^https?:\/\//i.test(viteUrl)) {
+  const viteUrl = process.env["VITE_SUPABASE_URL"]?.trim().replace(/\/+$/, "") || "";
+  const srvUrl = process.env["SUPABASE_URL"]?.trim().replace(/\/+$/, "") || "";
+  if (viteUrl && /^https?:\/\//i.test(viteUrl) && !isStaleLovableUrl(viteUrl)) {
     return viteUrl;
   }
-  if (srvUrl && /^https?:\/\//i.test(srvUrl) && !/\.lovable\.cloud(?:\/|$)/i.test(srvUrl)) {
+  if (srvUrl && /^https?:\/\//i.test(srvUrl) && !isStaleLovableUrl(srvUrl)) {
     return srvUrl;
   }
-  return srvUrl || viteUrl;
+  return "";
+}
+
+export function getPublicSupabaseRuntimeConfig(): {
+  supabaseUrl: string;
+  supabasePublishableKey: string;
+} {
+  const supabaseUrl = getSupabaseServerUrl();
+  const viteKey = process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() || "";
+  const viteAnon = process.env["VITE_SUPABASE_ANON_KEY"]?.trim() || "";
+  const srvKey = process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() || "";
+  // Only expose publishable/anon key (NEVER service_role or DB URL)
+  const supabasePublishableKey = viteKey || viteAnon || srvKey;
+  return { supabaseUrl, supabasePublishableKey };
 }
 
 export function getSupabaseServiceRoleKey(): string {

@@ -3,6 +3,7 @@ import "./lib/error-capture";
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
 import { handleCommercialApi } from "./server/commercial-api";
+import { getPublicSupabaseRuntimeConfig } from "./server/supabase-admin";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -17,6 +18,38 @@ async function getServerEntry(): Promise<ServerEntry> {
     );
   }
   return serverEntryPromise;
+}
+
+function escapeJsonForHtmlScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+async function injectPublicRuntimeConfig(response: Response): Promise<Response> {
+  if (response.status >= 400) return response;
+  const contentType = response.headers.get("content-type") ?? "";
+  if (!contentType.includes("text/html")) return response;
+
+  const pub = getPublicSupabaseRuntimeConfig();
+  if (!pub.supabaseUrl || !pub.supabasePublishableKey) return response;
+
+  const html = await response.text();
+  if (html.includes("__ROVVELA_PUBLIC_CONFIG__")) {
+    return new Response(html, { status: response.status, headers: response.headers });
+  }
+
+  const scriptTag = `<script>window.__ROVVELA_PUBLIC_CONFIG__=${escapeJsonForHtmlScript(pub)};</script>`;
+  const patched = html.includes("</head>")
+    ? html.replace("</head>", `${scriptTag}</head>`)
+    : `${scriptTag}${html}`;
+
+  const headers = new Headers(response.headers);
+  headers.delete("content-length");
+  return new Response(patched, { status: response.status, headers });
 }
 
 // h3 swallows in-handler throws into a normal 500 Response with body
@@ -57,7 +90,8 @@ export default {
       }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
+      const normalized = await normalizeCatastrophicSsrResponse(response);
+      return await injectPublicRuntimeConfig(normalized);
     } catch (error) {
       console.error(error);
       return new Response(renderErrorPage(), {
