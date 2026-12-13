@@ -135,8 +135,18 @@ export function TravelShell({ children, wide = false }: { children: ReactNode; w
           <Link to="/legal/$slug" params={{ slug: "terms" }} className="hover:text-foreground">
             Угода користувача
           </Link>
+          <Link
+            to="/legal/$slug"
+            params={{ slug: "public-offer" }}
+            className="hover:text-foreground"
+          >
+            Публічна оферта
+          </Link>
           <Link to="/legal/$slug" params={{ slug: "privacy" }} className="hover:text-foreground">
             Конфіденційність
+          </Link>
+          <Link to="/legal/$slug" params={{ slug: "cookies" }} className="hover:text-foreground">
+            Cookies
           </Link>
           <Link
             to="/legal/$slug"

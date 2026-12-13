@@ -32,7 +32,7 @@ import { AMENITY_LABELS, CATEGORIES, CATEGORY_MAP, CANCELLATION } from "../share
 import { money } from "../shared/format";
 import { galleryFor } from "../shared/photos";
 import { validateForm } from "../shared/rules";
-import { clearDraft, emptyForm, saveDraft, submitDraft, useApp } from "../shared/store";
+import { clearDraft, emptyForm, getState, saveDraft, submitDraft, useApp } from "../shared/store";
 import type { CategoryId, Currency, ListingForm } from "../shared/types";
 import {
   formatSettlementSubtitle,
@@ -274,15 +274,25 @@ export function ListingWizard() {
       return;
     }
     saveDraft({ listingId, form, step, agreed, savedAt: "" });
+    let submittedId = "";
     try {
-      submitDraft();
+      submittedId = submitDraft();
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "Не вдалося надіслати об’єкт");
+      toast.error(e instanceof Error ? e.message : "Не вдалося опублікувати об’єкт");
       return;
     }
-    toast.success("Об'єкт надіслано на модерацію", {
-      description: "Він не опублікований — мандрівники його ще не бачать.",
-    });
+    const created = getState().listings.find((l) => l.id === submittedId);
+    if (created?.status === "published") {
+      toast.success(listingId ? "Зміни збережено та опубліковано!" : "Об'єкт опубліковано!", {
+        description: "Він вже доступний мандрівникам у каталозі, пошуку та на карті.",
+      });
+    } else {
+      toast.warning("Об'єкт направлено на перевірку безпеки", {
+        description:
+          created?.moderationNote ||
+          "Адміністратор перегляне оголошення найближчим часом.",
+      });
+    }
     void navigate({ to: "/host/listings" });
   };
 
@@ -1165,8 +1175,10 @@ export function ListingWizard() {
                   </span>
                 </label>
                 <p className="rounded-lg bg-muted p-3 text-xs text-muted-foreground">
-                  Після надсилання об'єкт отримує статус «На модерації». Він не з'явиться на карті
-                  до схвалення адміністратором у ROVVELA CONTROL.
+                  Після натискання «Опублікувати» система автоматично перевірить повноту даних і
+                  безпеку. Коректні оголошення публікуються одразу та з&apos;являються у каталозі,
+                  пошуку й на карті. Якщо виявлено підозрілі дані, оголошення буде направлено на
+                  додаткову перевірку адміністратором.
                 </p>
               </div>
             )}
@@ -1201,7 +1213,7 @@ export function ListingWizard() {
               </Button>
             ) : (
               <Button onClick={send}>
-                Надіслати на перевірку
+                {listingId ? "Зберегти та опублікувати" : "Опублікувати"}
                 <Check />
               </Button>
             )}

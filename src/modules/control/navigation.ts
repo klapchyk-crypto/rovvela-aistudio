@@ -1,4 +1,4 @@
-import { LayoutDashboard, ShieldCheck, Home, Users, CalendarCheck, Wallet, Star, LifeBuoy, Tags, MapPin, Settings, History, TrendingUp, FileText } from 'lucide-react';
+import { Bell, LayoutDashboard, ShieldCheck, Home, Users, CalendarCheck, Wallet, Star, LifeBuoy, Tags, MapPin, Settings, History, TrendingUp, FileText } from 'lucide-react';
 import type { NavItem } from '../shared/ui/dashboard-shell';
 export const controlNav: NavItem[] = [
  {to:'/control',label:'Огляд',icon:LayoutDashboard},
@@ -9,6 +9,7 @@ export const controlNav: NavItem[] = [
  {to:'/control/payments',label:'Фінанси',icon:Wallet},
  {to:'/control/reviews',label:'Відгуки та скарги',icon:Star},
  {to:'/control/support',label:'Підтримка',icon:LifeBuoy},
+ {to:'/control/notifications',label:'Сповіщення',icon:Bell},
  {to:'/control/categories',label:'Категорії',icon:Tags},
  {to:'/control/regions',label:'Регіони',icon:MapPin},
  {to:'/control/legal',label:'Юридичні документи',icon:FileText},

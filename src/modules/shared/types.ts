@@ -132,6 +132,10 @@ export interface User {
   favorites?: string[];
   legalAcceptedAt?: string;
   legalVersion?: string;
+  hostTermsAcceptedAt?: string;
+  hostTermsVersion?: string;
+  marketingConsent?: boolean;
+  marketingConsentUpdatedAt?: string;
   payoutSettings?: HostPayoutSettings;
   /** Admin-granted flag allowing this user to operate in isolated TEST MODE. */
   isTester?: boolean;
@@ -246,15 +250,26 @@ export interface AppNotification {
 
 export type LegalDocSlug =
   | "terms"
-  | "host-terms"
+  | "public-offer"
+  | "platform-rules"
   | "privacy"
   | "personal-data"
   | "cookies"
   | "booking-rules"
+  | "cancellation-rules"
   | "cancellation-refund"
   | "commission-rules"
+  | "host-terms"
+  | "listing-rules"
+  | "community-rules"
   | "disputes"
-  | "platform-rules";
+  | "liability-rules";
+
+export type LegalConsentType =
+  | "mandatory_registration"
+  | "mandatory_host"
+  | "mandatory_update"
+  | "optional_marketing";
 
 export interface LegalDocument {
   id: LegalDocSlug;
@@ -262,11 +277,45 @@ export interface LegalDocument {
   title: string;
   category: "general" | "privacy" | "bookings" | "finance";
   version: string;
+  effectiveDate?: string;
+  isMandatory?: boolean;
+  audience?: "all" | "traveler" | "host";
+  locale?: "uk" | "en" | "ru";
   updatedAt: string;
   updatedBy: string;
   requiresLawyerReview: boolean;
   summary: string;
   content: string;
+}
+
+export interface LegalDocumentVersion {
+  id: string;
+  slug: LegalDocSlug;
+  title: string;
+  version: string;
+  effectiveDate: string;
+  summary: string;
+  content: string;
+  isMandatory: boolean;
+  requiresLawyerReview: boolean;
+  audience: "all" | "traveler" | "host";
+  publishedAt: string;
+  publishedBy: string;
+}
+
+export interface UserLegalConsent {
+  id: string;
+  userId: string;
+  userUid?: string;
+  userEmail?: string;
+  userName?: string;
+  documentSlug: LegalDocSlug | "marketing";
+  documentTitle: string;
+  documentVersion: string;
+  consentType: LegalConsentType;
+  accepted: boolean;
+  effectiveDate?: string;
+  acceptedAt: string;
 }
 
 export type ReviewStatus = "published" | "flagged" | "hidden";
@@ -360,6 +409,12 @@ export interface Settings {
   testModeEnabled?: boolean;
   /** Explicit admin switch for LIVE payment charges (OFF by default). */
   livePaymentsEnabled?: boolean;
+  /** Optional legal entity requisites filled by platform administrator (never fabricated). */
+  operatorLegalName?: string;
+  operatorStatus?: string;
+  operatorEdrpou?: string;
+  operatorAddress?: string;
+  operatorContactEmail?: string;
 }
 
 export interface AppState {
@@ -372,6 +427,8 @@ export interface AppState {
   payoutRequests: PayoutRequest[];
   notifications: AppNotification[];
   legalDocs: LegalDocument[];
+  legalDocVersions?: LegalDocumentVersion[];
+  legalConsents?: UserLegalConsent[];
   reviews: Review[];
   tickets: Ticket[];
   threads: Thread[];
@@ -401,6 +458,7 @@ export interface AuthSession {
   photoURL: string | null;
   isAdmin: boolean;
   isTester?: boolean;
+  passwordRecovery?: boolean;
   dbSeeded: boolean | null;
   syncing: boolean;
 }

@@ -3,6 +3,7 @@ import {
   CalendarCheck,
   Compass,
   Database,
+  FileText,
   Heart,
   KeyRound,
   LifeBuoy,
@@ -20,6 +21,11 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
 import { createPaymentOrder } from "@/lib/commercial-client";
+import {
+  consumeUrlAuthFeedback,
+  fetchAuthProviderAvailability,
+  type AuthProviderAvailability,
+} from "@/lib/supabase";
 import { ROLE_LABELS } from "@/modules/shared/catalog";
 import { fmtDate, fmtDateTime, guestsLabel, money, nightsLabel } from "@/modules/shared/format";
 import { CURRENT_LEGAL_VERSION } from "@/modules/shared/legal-defaults";
@@ -34,9 +40,11 @@ import {
   attachBookingPaymentOrder,
   canUseTestMode,
   cancelBookingWithPolicyRefund,
+  completePasswordReset,
   createTicket,
   currentUser,
   isTravelerOfRecord,
+  loginWithApple,
   loginWithEmailAccount,
   loginWithGoogle,
   logoutAccount,
@@ -46,7 +54,9 @@ import {
   seedDatabase,
   sendResetPasswordEmail,
   sendTravelerMessage,
+  setPasswordRecoveryMode,
   setRole,
+  updateMarketingConsent,
   updateProfile,
   useApp,
   useAuthSession,
@@ -73,6 +83,18 @@ function TravelerOnly({ children }: { children: ReactNode }) {
   const session = useAuthSession();
   const hydrated = useHydrated();
   const [busy, setBusy] = useState(false);
+  const [providers, setProviders] = useState<AuthProviderAvailability | null>(null);
+
+  useEffect(() => {
+    if (session.uid || import.meta.env.MODE === "test") return;
+    let active = true;
+    void fetchAuthProviderAvailability().then((res) => {
+      if (active) setProviders(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [session.uid]);
 
   if (!hydrated || !session.authReady)
     return <div className="h-64 animate-pulse rounded-xl bg-secondary" />;
@@ -80,31 +102,34 @@ function TravelerOnly({ children }: { children: ReactNode }) {
     return (
       <Empty
         title="Увійдіть у профіль"
-        text="Авторизуйтеся за електронною поштою або через Google (Supabase Auth), щоб керувати своїми бронюваннями, обраним і профілем."
+        text="Авторизуйтеся за електронною поштою або доступним OAuth-провайдером (Supabase Auth), щоб керувати своїми бронюваннями, обраним і профілем."
         action={
           <div className="flex flex-wrap justify-center gap-2">
-            <Button
-              disabled={busy}
-              onClick={() => {
-                setBusy(true);
-                void loginWithGoogle()
-                  .then(() => {
-                    setRole("traveler");
-                    toast.success("Вхід виконано");
-                  })
-                  .catch((err) =>
-                    toast.error(err instanceof Error ? err.message : "Не вдалося увійти"),
-                  )
-                  .finally(() => setBusy(false));
-              }}
-            >
-              <LogIn /> Увійти через Google
-            </Button>
-            <Button variant="outline" asChild>
+            <Button asChild>
               <Link to="/login">
-                <Mail /> Вхід за email
+                <Mail /> Увійти або зареєструватися
               </Link>
             </Button>
+            {providers?.google && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => {
+                  setBusy(true);
+                  void loginWithGoogle()
+                    .then(() => {
+                      setRole("traveler");
+                      toast.success("Вхід виконано");
+                    })
+                    .catch((err) =>
+                      toast.error(err instanceof Error ? err.message : "Не вдалося увійти"),
+                    )
+                    .finally(() => setBusy(false));
+                }}
+              >
+                <LogIn /> Увійти через Google
+              </Button>
+            )}
           </div>
         }
       />
@@ -780,6 +805,60 @@ export function ProfilePage() {
                 {app.favorites.length}
               </span>
             </Link>
+            <div className="space-y-3 rounded-xl border bg-card p-4 text-sm">
+              <div className="flex items-center gap-2 font-semibold">
+                <FileText className="size-4 text-primary" />
+                <span>Юридичні документи та згоди</span>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                {user?.legalAcceptedAt
+                  ? `Умови прийнято (v${user.legalVersion ?? CURRENT_LEGAL_VERSION}) · ${fmtDateTime(user.legalAcceptedAt)}`
+                  : "Ознайомтеся з правилами платформи ROVVELA та політиками конфіденційності."}
+              </p>
+              <label className="flex cursor-pointer items-start gap-2 rounded-lg border bg-muted/40 p-2.5 text-xs text-muted-foreground">
+                <input
+                  type="checkbox"
+                  checked={Boolean(user?.marketingConsent)}
+                  onChange={(e) => {
+                    try {
+                      updateMarketingConsent(e.target.checked);
+                      toast.success(
+                        e.target.checked
+                          ? "Підписку на новини та пропозиції ROVVELA увімкнено"
+                          : "Підписку на маркетингові розсилки вимкнено",
+                      );
+                    } catch (err) {
+                      toast.error(
+                        err instanceof Error ? err.message : "Не вдалося оновити налаштування",
+                      );
+                    }
+                  }}
+                  className="mt-0.5 size-4 accent-primary"
+                />
+                <span>Отримувати новини та акційні пропозиції ROVVELA (необов'язково)</span>
+              </label>
+              <div className="flex flex-col gap-2">
+                <Button variant="outline" size="sm" asChild className="w-full">
+                  <Link to="/legal">Відкрити юридичні документи</Link>
+                </Button>
+                <Button
+                  size="sm"
+                  asChild
+                  className="w-full"
+                >
+                  <Link to="/host">
+                    <KeyRound className="size-3.5" /> Стати власником об'єкта
+                  </Link>
+                </Button>
+                {session.isAdmin && (
+                  <Button variant="outline" size="sm" asChild className="w-full">
+                    <Link to="/control">
+                      <ShieldCheck className="size-3.5" /> Панель адміністратора
+                    </Link>
+                  </Button>
+                )}
+              </div>
+            </div>
             {session.dbSeeded === false && (
               <Button
                 variant="outline"
@@ -851,23 +930,76 @@ export function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [legalAgreed, setLegalAgreed] = useState(false);
+  const [marketingAgreed, setMarketingAgreed] = useState(false);
   const [resetSentTo, setResetSentTo] = useState("");
+  const [justSignedIn, setJustSignedIn] = useState(false);
+  const [providers, setProviders] = useState<AuthProviderAvailability | null>(null);
 
   const visibleCards = ROLE_CARDS.filter((c) => (c.role === "admin" ? session.isAdmin : true));
 
+  useEffect(() => {
+    const feedback = consumeUrlAuthFeedback();
+    if (feedback.errorMessage) {
+      toast.error(feedback.errorMessage);
+    }
+    if (feedback.isRecovery) {
+      setPasswordRecoveryMode(true);
+    }
+    if (import.meta.env.MODE === "test") return;
+    let active = true;
+    void fetchAuthProviderAvailability().then((res) => {
+      if (active) setProviders(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!justSignedIn || !session.uid || !session.emailVerified || session.passwordRecovery) return;
+    setJustSignedIn(false);
+    if (session.isAdmin) {
+      setRole("admin");
+      void navigate({ to: "/control" });
+    }
+  }, [justSignedIn, session.uid, session.emailVerified, session.isAdmin, session.passwordRecovery, navigate]);
+
   const handleGoogleLogin = () => {
+    if (providers && !providers.google) {
+      toast.error("Вхід через Google потребує активації та клієнтських ключів у Supabase Auth.");
+      return;
+    }
     setBusy(true);
     void loginWithGoogle()
       .then(() => {
         try {
           acceptLegalDocuments(CURRENT_LEGAL_VERSION);
         } catch {
-          /* ignore if unverified */
+          /* ignore if unverified or redirect in progress */
         }
-        toast.success("Успішний вхід через Google");
       })
-      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти"))
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти через Google"))
+      .finally(() => setBusy(false));
+  };
+
+  const handleAppleLogin = () => {
+    if (providers && !providers.apple) {
+      toast.error("Вхід через Apple потребує налаштування Apple Services ID та ключа у Supabase Auth.");
+      return;
+    }
+    setBusy(true);
+    void loginWithApple()
+      .then(() => {
+        try {
+          acceptLegalDocuments(CURRENT_LEGAL_VERSION);
+        } catch {
+          /* ignore if unverified or redirect in progress */
+        }
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти через Apple"))
       .finally(() => setBusy(false));
   };
 
@@ -877,6 +1009,7 @@ export function LoginPage() {
     void loginWithEmailAccount(email, password)
       .then(() => {
         setPassword("");
+        setJustSignedIn(true);
         toast.success("Вхід виконано успішно");
       })
       .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося увійти"))
@@ -886,7 +1019,7 @@ export function LoginPage() {
   const handleEmailRegister = (e: React.FormEvent) => {
     e.preventDefault();
     if (!legalAgreed) {
-      toast.error("Погодьтеся з Угодою користувача та Політикою конфіденційності");
+      toast.error("Погодьтеся з обов'язковими умовами ROVVELA перед реєстрацією");
       return;
     }
     if (password !== confirmPassword) {
@@ -894,7 +1027,7 @@ export function LoginPage() {
       return;
     }
     setBusy(true);
-    void registerWithEmailAccount(name, email, password)
+    void registerWithEmailAccount(name, email, password, { marketingConsent: marketingAgreed })
       .then(({ verificationSent }) => {
         setPassword("");
         setConfirmPassword("");
@@ -920,30 +1053,99 @@ export function LoginPage() {
       .finally(() => setBusy(false));
   };
 
+  const handleCompleteRecovery = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPassword.length < 8) {
+      toast.error("Пароль має містити щонайменше 8 символів");
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      toast.error("Паролі не співпадають");
+      return;
+    }
+    setBusy(true);
+    void completePasswordReset(newPassword)
+      .then(() => {
+        setNewPassword("");
+        setConfirmNewPassword("");
+        toast.success("Новий пароль успішно збережено");
+      })
+      .catch((err) => toast.error(err instanceof Error ? err.message : "Не вдалося оновити пароль"))
+      .finally(() => setBusy(false));
+  };
+
+  const googleAvailable = providers?.google === true;
+  const appleAvailable = providers?.apple === true;
+
   return (
     <TravelShell>
       <div className="mx-auto max-w-3xl py-4">
         <DemoTag>Supabase Auth</DemoTag>
         <h1 className="mt-3 text-3xl font-semibold">
-          {session.uid
-            ? session.emailVerified
-              ? "Робочий простір ROVVELA"
-              : "Підтвердження електронної пошти"
-            : mode === "register"
-              ? "Реєстрація в ROVVELA NEXT"
-              : mode === "reset"
-                ? "Відновлення пароля"
-                : "Увійдіть у ROVVELA NEXT"}
+          {session.passwordRecovery
+            ? "Встановлення нового пароля"
+            : session.uid
+              ? session.emailVerified
+                ? "Робочий простір ROVVELA"
+                : "Підтвердження електронної пошти"
+              : mode === "register"
+                ? "Реєстрація в ROVVELA NEXT"
+                : mode === "reset"
+                  ? "Відновлення пароля"
+                  : "Увійдіть у ROVVELA NEXT"}
         </h1>
         <p className="mt-2 max-w-xl text-muted-foreground">
-          {session.uid
-            ? session.emailVerified
-              ? `Ви авторизовані як ${session.displayName ?? session.email}. Оберіть інтерфейс для роботи.`
-              : `Акаунт ${session.email} створено. Завершіть підтвердження пошти для доступу до бронювань та кабінету.`
-            : "Увійдіть за електронною поштою або через Google. Після підтвердження ви зможете бронювати житло або керувати власними об'єктами."}
+          {session.passwordRecovery
+            ? "Введіть новий пароль для завершення відновлення доступу до вашого облікового запису."
+            : session.uid
+              ? session.emailVerified
+                ? `Ви авторизовані як ${session.displayName ?? session.email}. Оберіть інтерфейс для роботи.`
+                : `Акаунт ${session.email} створено. Завершіть підтвердження пошти для доступу до бронювань та кабінету.`
+              : "Увійдіть за електронною поштою або доступним OAuth-провайдером. Після підтвердження ви зможете бронювати житло або керувати власними об'єктами."}
         </p>
 
-        {!session.uid ? (
+        {session.passwordRecovery ? (
+          <div className="mt-6 rounded-xl border bg-card p-5 shadow-(--shadow-card) sm:p-6">
+            <form className="space-y-4" onSubmit={handleCompleteRecovery}>
+              <Field label="Новий пароль (мін. 8 символів)">
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  placeholder="Введіть новий пароль"
+                  className={inputClass}
+                />
+              </Field>
+              <Field label="Підтвердження нового пароля">
+                <input
+                  type="password"
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={confirmNewPassword}
+                  onChange={(e) => setConfirmNewPassword(e.target.value)}
+                  placeholder="Повторіть новий пароль"
+                  className={inputClass}
+                />
+              </Field>
+              <div className="flex flex-wrap gap-2">
+                <Button type="submit" disabled={busy}>
+                  <KeyRound /> {busy ? "Зберігаємо…" : "Зберегти новий пароль"}
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPasswordRecoveryMode(false)}
+                >
+                  Скасувати
+                </Button>
+              </div>
+            </form>
+          </div>
+        ) : !session.uid ? (
           <div className="mt-6 rounded-xl border bg-card p-5 shadow-(--shadow-card) sm:p-6">
             <div className="mb-5 flex flex-wrap gap-2 border-b pb-4">
               <Button
@@ -1075,7 +1277,7 @@ export function LoginPage() {
                     />
                   </Field>
                 </div>
-                <label className="flex items-start gap-2.5 rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground cursor-pointer">
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground">
                   <input
                     type="checkbox"
                     checked={legalAgreed}
@@ -1083,13 +1285,21 @@ export function LoginPage() {
                     className="mt-0.5 size-4 rounded border-input accent-primary"
                   />
                   <span>
-                    Я погоджуюся з{" "}
+                    <strong className="text-foreground">Обов'язково:</strong> я погоджуюся з{" "}
                     <Link
                       to="/legal/$slug"
                       params={{ slug: "terms" }}
                       className="font-medium text-foreground underline"
                     >
                       Угодою користувача
+                    </Link>
+                    ,{" "}
+                    <Link
+                      to="/legal/$slug"
+                      params={{ slug: "public-offer" }}
+                      className="font-medium text-foreground underline"
+                    >
+                      Публічною офертою
                     </Link>
                     ,{" "}
                     <Link
@@ -1108,6 +1318,17 @@ export function LoginPage() {
                       Політикою обробки персональних даних
                     </Link>{" "}
                     ROVVELA.
+                  </span>
+                </label>
+                <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-muted/20 p-3 text-xs leading-relaxed text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={marketingAgreed}
+                    onChange={(e) => setMarketingAgreed(e.target.checked)}
+                    className="mt-0.5 size-4 rounded border-input accent-primary"
+                  />
+                  <span>
+                    <strong>Необов'язково:</strong> я погоджуюся отримувати новини, оновлення та акційні пропозиції ROVVELA електронною поштою (згоду можна відкликати в профілі у будь-який момент).
                   </span>
                 </label>
                 <Button type="submit" disabled={busy}>
@@ -1148,21 +1369,61 @@ export function LoginPage() {
 
             <div className="my-5 flex items-center gap-3">
               <span className="h-px flex-1 bg-border" />
-              <span className="text-xs uppercase tracking-widest text-muted-foreground">або</span>
+              <span className="text-xs uppercase tracking-widest text-muted-foreground">
+                швидкий вхід через OAuth
+              </span>
               <span className="h-px flex-1 bg-border" />
             </div>
 
-            <Button
-              type="button"
-              variant="outline"
-              size="lg"
-              disabled={busy}
-              className="h-auto min-h-10 w-full max-w-full whitespace-normal px-4 py-2.5 text-center sm:w-auto sm:px-8"
-              onClick={handleGoogleLogin}
-            >
-              <LogIn className="shrink-0" />{" "}
-              {busy ? "Авторизація…" : "Увійти або зареєструватися через Google"}
-            </Button>
+            <div className="grid gap-2.5 sm:grid-cols-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                disabled={busy || (providers !== null && !googleAvailable)}
+                className="h-auto min-h-10 w-full whitespace-normal px-4 py-2.5 text-center"
+                onClick={handleGoogleLogin}
+              >
+                <LogIn className="shrink-0" />{" "}
+                {providers === null
+                  ? "Увійти через Google"
+                  : googleAvailable
+                    ? busy
+                      ? "Авторизація…"
+                      : "Увійти через Google"
+                    : "Google (потрібне налаштування у Supabase)"}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="lg"
+                disabled={busy || (providers !== null && !appleAvailable)}
+                className="h-auto min-h-10 w-full whitespace-normal px-4 py-2.5 text-center"
+                onClick={handleAppleLogin}
+              >
+                <LogIn className="shrink-0" />{" "}
+                {providers === null
+                  ? "Увійти через Apple"
+                  : appleAvailable
+                    ? busy
+                      ? "Авторизація…"
+                      : "Увійти через Apple"
+                    : "Apple (потрібне налаштування у Supabase)"}
+              </Button>
+            </div>
+            {providers && (!googleAvailable || !appleAvailable) && (
+              <p className="mt-2.5 text-xs text-muted-foreground">
+                У поточній конфігурації Supabase активна авторизація за Email + пароль. Провайдери{" "}
+                {[
+                  !googleAvailable ? "Google" : null,
+                  !appleAvailable ? "Apple" : null,
+                  !providers.facebook ? "Facebook" : null,
+                ]
+                  .filter(Boolean)
+                  .join(", ")}{" "}
+                підтримано в коді й стануть активними одразу після додавання їхніх ключів у Supabase Auth.
+              </p>
+            )}
           </div>
         ) : !session.emailVerified ? (
           <EmailVerificationCard />

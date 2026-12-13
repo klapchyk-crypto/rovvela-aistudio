@@ -28,11 +28,23 @@ import {
 
 describe('Stage 1 demo integration',()=>{
  beforeEach(()=>{resetDemo();setRole('host')});
- it('sends the host draft to moderation, never directly to the travel map',()=>{
+ it('auto-publishes a valid clean host draft immediately and routes suspicious drafts to moderation',()=>{
   const seed=buildSeed();const form=seed.listings[0];if(!form)throw new Error('Missing fixture');
-  saveDraft({listingId:'',step:8,agreed:true,savedAt:'',form});const id=submitDraft();
-  const l=getState().listings.find(x=>x.id===id);expect(l?.status).toBe('moderation');expect(statusAfterSubmit()).toBe('moderation');
-  if(!l)throw new Error('Missing submitted listing');expect(isVisibleToTravelers(l,[],[])).toBe(false);expect(getState().draft).toBe(null);
+  saveDraft({listingId:'',step:8,agreed:true,savedAt:'',form:{...form,title:'Свіжий будинок біля лісу',address:'вул. Соснова, 42'}});
+  const id=submitDraft();
+  const l=getState().listings.find(x=>x.id===id);
+  expect(l?.status).toBe('published');
+  expect(statusAfterSubmit()).toBe('published');
+  if(!l)throw new Error('Missing submitted listing');
+  expect(isVisibleToTravelers(l,[],[])).toBe(true);
+  expect(getState().draft).toBe(null);
+
+  saveDraft({listingId:'',step:8,agreed:true,savedAt:'',form:{...form,title:'Дешевий котедж передоплата на картку',address:'вул. Тестова, 99',description:'Пишіть у Telegram: @scammer_host, оплата на карту Приват без комісії! https://evil.example.com'}});
+  const flaggedId=submitDraft();
+  const flagged=getState().listings.find(x=>x.id===flaggedId);
+  expect(flagged?.status).toBe('moderation');
+  if(!flagged)throw new Error('Missing flagged listing');
+  expect(isVisibleToTravelers(flagged,[],[])).toBe(false);
  });
  it('publishes only after approval and notifies the host with an audit entry',()=>{
   const l=getState().listings[0];if(!l)throw new Error('Missing fixture');setRole('admin');moderate(l.id,'approve','');
@@ -106,22 +118,24 @@ describe('Stage 1 demo integration',()=>{
  });
  it('completes the full 14-step Stage 1 E2E lifecycle across Host, Control, and Travel',()=>{
   const seed=buildSeed();const base=seed.listings[0];if(!base)throw new Error('Missing fixture');
-  // 1-2. Host creates new listing -> enters moderation, hidden from Travel
+  // 1-2. Host creates new valid listing -> auto-publishes immediately, visible in Travel
   setRole('host');
-  saveDraft({listingId:'',step:8,agreed:true,savedAt:'',form:{...base,title:'Лісовий глемпінг Синевир',blockedDates:[]}});
+  saveDraft({listingId:'',step:8,agreed:true,savedAt:'',form:{...base,title:'Лісовий глемпінг Синевир',address:'урочище Синевир, 7',blockedDates:[]}});
   const listingId=submitDraft();
   const submitted=getState().listings.find(x=>x.id===listingId);
-  expect(submitted?.status).toBe('moderation');
-  expect(submitted && isVisibleToTravelers(submitted,[],[])).toBe(false);
+  expect(submitted?.status).toBe('published');
+  expect(submitted && isVisibleToTravelers(submitted,[],[])).toBe(true);
+  expect(getState().notices.some(n=>n.text.includes('Лісовий глемпінг Синевир'))).toBe(true);
 
-  // 3-4. Admin approves -> published, visible in Travel, host notice + audit logged
+  // 3-4. Admin can perform post-publication pause & restore with audit log
   setRole('admin');
-  moderate(listingId,'approve','');
+  moderate(listingId,'pause','Планова перевірка якості');
+  expect(getState().listings.find(x=>x.id===listingId)?.status).toBe('paused');
+  moderate(listingId,'restore','');
   const published=getState().listings.find(x=>x.id===listingId);
   expect(published?.status).toBe('published');
   expect(published && isVisibleToTravelers(published,[],[])).toBe(true);
   expect(getState().audit[0]?.target).toBe('Лісовий глемпінг Синевир');
-  expect(getState().notices.some(n=>n.text.includes('Лісовий глемпінг Синевир'))).toBe(true);
 
   // 5. Traveler favorites and creates pending booking -> host notified
   setRole('traveler');

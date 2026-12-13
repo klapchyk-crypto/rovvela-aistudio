@@ -146,8 +146,19 @@ function ListingEditor({listing,onClose}:{listing:Listing;onClose:()=>void}) {
 export function ControlListings({moderationOnly=false}:{moderationOnly?:boolean}) {
  const app=store.useApp(); const [id,setId]=useState(''),[editing,setEditing]=useState(false),[action,setAction]=useState<PendingAction|null>(null);const listing=app.listings.find(l=>l.id===id);
  const findHost=(l:Listing)=>app.users.find(u=>u.id===l.hostId||(l.hostUid&&u.uid===l.hostUid));
+ const getComplaints=(l:Listing)=>{
+   const ticketComplaints=app.tickets
+     .filter(t=>t.subject.includes(`[${l.id}]`)&&t.status!=='resolved')
+     .map(t=>({id:t.id,at:t.updatedAt,text:t.messages[0]?.text??t.subject,source:'Скарга користувача'}));
+   const reviewComplaints=app.reviews
+     .filter(r=>r.listingId===l.id&&r.status==='flagged'&&r.complaint)
+     .map(r=>({id:r.id,at:r.at,text:r.complaint,source:'Скарга на відгук'}));
+   return [...ticketComplaints,...reviewComplaints];
+ };
+ const isSuspiciousOrFlagged=(l:Listing)=>l.status==='moderation'||l.status==='needs_fixes'||getComplaints(l).length>0;
  const decide=(l:Listing,d:Decision)=>{const rule=DECISIONS[d];setAction({title:rule.label+'?',description:l.title,confirmLabel:rule.label,...(rule.needsReason?{reasonLabel:'Причина рішення'}:{}),destructive:d==='block'||d==='reject',onConfirm:note=>{store.moderate(l.id,d,note);toast.success(rule.action)}})};
- return <><PageHeader title={moderationOnly?'Модерація об’єктів':'Усі об’єкти'} description={moderationOnly?'Черга перевірки нових і оновлених оголошень.':'Оголошення, статуси та історія рішень.'}/><DataTable<Listing> rows={app.listings.filter(l=>!moderationOnly||l.status==='moderation')} getId={l=>l.id} search={l=>l.title+' '+l.city+' '+(findHost(l)?.name??'')} searchPlaceholder="Пошук об’єктів" filters={[{key:'status',label:'Статус',get:l=>l.status,options:Object.entries(STATUS_LABELS).map(([value,label])=>({value,label}))},{key:'category',label:'Категорія',get:l=>l.category,options:CATEGORIES.map(c=>({value:c.id,label:c.label}))},{key:'region',label:'Область',get:l=>l.region,options:app.regions.map(r=>({value:r.id,label:r.name}))}]} columns={[{key:'title',header:'Об’єкт',sort:l=>l.title,cell:l=><div className="max-w-64"><p className="font-medium">{l.title}</p><span className="text-xs text-muted-foreground">{l.city} · {findHost(l)?.name}</span></div>},{key:'status',header:'Статус',cell:l=><ListingStatusPill status={l.status}/>},{key:'price',header:'Ціна',sort:l=>l.price,cell:l=>money(l.price,l.currency),wide:true},{key:'actions',header:'Перевірка',cell:l=><Button variant="outline" size="sm" onClick={()=>{setId(l.id);setEditing(false)}}>Відкрити</Button>}]}/> <Dialog open={!!listing} onOpenChange={o=>!o&&setId('')}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl"><DialogTitle>{listing?.title}</DialogTitle><DialogDescription>Дані об’єкта та рішення адміністратора</DialogDescription>{listing&&<>{editing?<ListingEditor key={listing.id} listing={listing} onClose={()=>setEditing(false)}/>:<><div className="flex gap-2 overflow-x-auto">{listing.photos.map((p,i)=><img key={i} src={p} alt={`Фото ${i+1}`} className="h-32 w-44 shrink-0 rounded-md object-cover"/>)}</div><ListingStatusPill status={listing.status}/><p className="whitespace-pre-line text-sm">{listing.description}</p><KV k="Адреса">{listing.address}, {listing.city}</KV><KV k="Координати">{listing.lat}, {listing.lng}</KV><KV k="Гості / ціна">{listing.guests} / {money(listing.price,listing.currency)}</KV><KV k="Зручності">{listing.amenities.map(a=>AMENITY_LABELS[a]??a).join(', ')}</KV><KV k="Умови">Мінімум {listing.minNights} ночей · {listing.checkIn}–{listing.checkOut}</KV>{listing.moderationNote&&<p className="text-sm text-destructive">{listing.moderationNote}</p>}<div className="flex flex-wrap gap-2">{(listing.status==='moderation'||listing.status==='needs_fixes'||listing.status==='rejected')&&(['approve','fixes','reject'] as const).map(d=><Button key={d} variant={d==='approve'?'default':'outline'} onClick={()=>decide(listing,d)}>{DECISIONS[d].label}</Button>)}{listing.status==='published'&&<Button variant="outline" onClick={()=>decide(listing,'pause')}>Призупинити публікацію</Button>}{listing.status!=='blocked'&&<Button variant="destructive" onClick={()=>decide(listing,'block')}>Заблокувати</Button>}{(listing.status==='paused'||listing.status==='blocked')&&<Button onClick={()=>decide(listing,'restore')}>Відновити публікацію</Button>}<Button variant="outline" onClick={()=>setEditing(true)}>Редагувати дані</Button><Button variant="ghost" className="text-destructive hover:text-destructive" onClick={()=>{if(app.bookings.some(b=>b.listingId===listing.id&&(b.status==='pending'||b.status==='confirmed'))){toast.error('Неможливо видалити об’єкт із активними бронюваннями');return}setAction({title:'Видалити об’єкт?',description:listing.title,confirmLabel:'Видалити',destructive:true,onConfirm:()=>{store.deleteListing(listing.id);setId('');toast.success('Об’єкт видалено')}})}}>Видалити</Button></div><h3 className="font-semibold">Історія</h3>{listing.history.slice().reverse().map((h,i)=><div key={i} className="border-t py-2 text-sm"><p>{h.action} · {h.actor}</p><p className="text-xs text-muted-foreground">{fmtDateTime(h.at)} {h.note}</p></div>)}</>}</>}</DialogContent></Dialog><ConfirmDialog action={action} onClose={()=>setAction(null)}/></>;
+ const listingComplaints=listing?getComplaints(listing):[];
+ return <><PageHeader title={moderationOnly?'Модерація та перевірка безпеки':'Усі об’єкти'} description={moderationOnly?'Підозрілі оголошення, черга перевірки та об’єкти зі скаргами користувачів.':'Усі оголошення, постмодерація, скарги та історія рішень.'}/><DataTable<Listing> rows={app.listings.filter(l=>!moderationOnly||isSuspiciousOrFlagged(l))} getId={l=>l.id} search={l=>l.title+' '+l.city+' '+(findHost(l)?.name??'')} searchPlaceholder="Пошук об’єктів" filters={[{key:'status',label:'Статус',get:l=>l.status,options:Object.entries(STATUS_LABELS).map(([value,label])=>({value,label}))},{key:'attention',label:'Безпека',get:l=>isSuspiciousOrFlagged(l)?'flagged':'clean',options:[{value:'flagged',label:'Підозрілі або зі скаргами'},{value:'clean',label:'Без зауважень'}]},{key:'category',label:'Категорія',get:l=>l.category,options:CATEGORIES.map(c=>({value:c.id,label:c.label}))},{key:'region',label:'Область',get:l=>l.region,options:app.regions.map(r=>({value:r.id,label:r.name}))}]} columns={[{key:'title',header:'Об’єкт',sort:l=>l.title,cell:l=>{const complaintsCount=getComplaints(l).length;return <div className="max-w-64"><p className="font-medium">{l.title}</p><span className="text-xs text-muted-foreground">{l.city} · {findHost(l)?.name}</span>{complaintsCount>0&&<p className="mt-0.5 text-xs font-medium text-destructive">Скарг: {complaintsCount}</p>}</div>}},{key:'status',header:'Статус',cell:l=><ListingStatusPill status={l.status}/>},{key:'price',header:'Ціна',sort:l=>l.price,cell:l=>money(l.price,l.currency),wide:true},{key:'actions',header:'Перевірка',cell:l=><Button variant="outline" size="sm" onClick={()=>{setId(l.id);setEditing(false)}}>Відкрити</Button>}]}/> <Dialog open={!!listing} onOpenChange={o=>!o&&setId('')}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl"><DialogTitle>{listing?.title}</DialogTitle><DialogDescription>Дані об’єкта, скарги та рішення адміністратора</DialogDescription>{listing&&<>{editing?<ListingEditor key={listing.id} listing={listing} onClose={()=>setEditing(false)}/>:<><div className="flex gap-2 overflow-x-auto">{listing.photos.map((p,i)=><img key={i} src={p} alt={`Фото ${i+1}`} className="h-32 w-44 shrink-0 rounded-md object-cover"/>)}</div><ListingStatusPill status={listing.status}/><p className="whitespace-pre-line text-sm">{listing.description}</p><KV k="Адреса">{listing.address}, {listing.city}</KV><KV k="Координати">{listing.lat}, {listing.lng}</KV><KV k="Гості / ціна">{listing.guests} / {money(listing.price,listing.currency)}</KV><KV k="Зручності">{listing.amenities.map(a=>AMENITY_LABELS[a]??a).join(', ')}</KV><KV k="Умови">Мінімум {listing.minNights} ночей · {listing.checkIn}–{listing.checkOut}</KV>{listing.moderationNote&&<p className="text-sm text-destructive">{listing.moderationNote}</p>}{listingComplaints.length>0&&<div className="space-y-2 rounded-lg border border-destructive/30 bg-destructive/5 p-3"><p className="text-sm font-semibold text-destructive">Скарги користувачів ({listingComplaints.length})</p>{listingComplaints.map(c=><div key={c.id} className="border-t border-destructive/20 pt-2 text-xs first:border-0 first:pt-0"><p className="font-medium">{c.source} · {fmtDateTime(c.at)}</p><p className="mt-0.5 text-foreground/85">{c.text}</p></div>)}</div>}<div className="flex flex-wrap gap-2">{(listing.status==='moderation'||listing.status==='needs_fixes'||listing.status==='rejected')&&(['approve','fixes','reject'] as const).map(d=><Button key={d} variant={d==='approve'?'default':'outline'} onClick={()=>decide(listing,d)}>{DECISIONS[d].label}</Button>)}{listing.status==='published'&&<Button variant="outline" onClick={()=>decide(listing,'pause')}>Призупинити публікацію</Button>}{listing.status!=='blocked'&&<Button variant="destructive" onClick={()=>decide(listing,'block')}>Заблокувати</Button>}{(listing.status==='paused'||listing.status==='blocked')&&<Button onClick={()=>decide(listing,'restore')}>Відновити публікацію</Button>}<Button variant="outline" onClick={()=>setEditing(true)}>Редагувати дані</Button><Button variant="ghost" className="text-destructive hover:text-destructive" onClick={()=>{if(app.bookings.some(b=>b.listingId===listing.id&&(b.status==='pending'||b.status==='confirmed'))){toast.error('Неможливо видалити об’єкт із активними бронюваннями');return}setAction({title:'Видалити об’єкт?',description:listing.title,confirmLabel:'Видалити',destructive:true,onConfirm:()=>{store.deleteListing(listing.id);setId('');toast.success('Об’єкт видалено')}})}}>Видалити</Button></div><h3 className="font-semibold">Історія</h3>{listing.history.slice().reverse().map((h,i)=><div key={i} className="border-t py-2 text-sm"><p>{h.action} · {h.actor}</p><p className="text-xs text-muted-foreground">{fmtDateTime(h.at)} {h.note}</p></div>)}</>}</>}</DialogContent></Dialog><ConfirmDialog action={action} onClose={()=>setAction(null)}/></>;
 }
 
 export function ControlUsers() {
@@ -1619,8 +1630,13 @@ export function ControlSettings() {
           </Field>
         ))}
         <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked disabled />
-          Обов’язкова модерація перед публікацією
+          <input
+            type="checkbox"
+            checked={Boolean(s.premoderation)}
+            onChange={(e) => patch({ premoderation: e.target.checked })}
+            className="size-4 accent-primary"
+          />
+          Обов’язкова ручна премодерація (якщо вимкнено — діє автопублікація з перевіркою безпеки)
         </label>
         {toggles.map(([k, label]) => (
           <label key={k} className="flex items-center gap-2 text-sm">
@@ -1633,11 +1649,148 @@ export function ControlSettings() {
             {label}
           </label>
         ))}
+
+        <div className="mt-2 space-y-3 rounded-xl border bg-card p-4 sm:col-span-2">
+          <div>
+            <p className="text-sm font-semibold">Юридичні реквізити оператора ROVVELA (необов'язково)</p>
+            <p className="text-xs text-muted-foreground">
+              За замовчуванням поля порожні. Заповніть їх після реєстрації юридичної особи або ФОП — дані автоматично відображатимуться в усіх юридичних документах платформи.
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Найменування оператора / ФОП або ТОВ">
+              <input
+                value={s.operatorLegalName ?? ""}
+                onChange={(e) => patch({ operatorLegalName: e.target.value })}
+                placeholder="Не заповнено"
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Організаційно-правовий статус">
+              <input
+                value={s.operatorStatus ?? ""}
+                onChange={(e) => patch({ operatorStatus: e.target.value })}
+                placeholder="Наприклад: ФОП або ТОВ"
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Код ЄДРПОУ / РНОКПП">
+              <input
+                value={s.operatorEdrpou ?? ""}
+                onChange={(e) => patch({ operatorEdrpou: e.target.value })}
+                placeholder="Не заповнено"
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Контактний email для юридичних звернень">
+              <input
+                type="email"
+                value={s.operatorContactEmail ?? ""}
+                onChange={(e) => patch({ operatorContactEmail: e.target.value })}
+                placeholder="Не заповнено"
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Юридична адреса" className="sm:col-span-2">
+              <input
+                value={s.operatorAddress ?? ""}
+                onChange={(e) => patch({ operatorAddress: e.target.value })}
+                placeholder="Не заповнено"
+                className={inputClass}
+              />
+            </Field>
+          </div>
+        </div>
+
         <div className="sm:col-span-2">
           <Button type="submit">Зберегти налаштування</Button>
         </div>
       </form>
       <ConfirmDialog action={action} onClose={() => setAction(null)} />
+    </>
+  );
+}
+
+export function ControlNotifications() {
+  const app = store.useApp();
+  const rows = app.notifications ?? [];
+  const emailStatusLabel = (status: string) =>
+    ({
+      sent: "Email надіслано",
+      queued_unconfigured: "В кабінеті · Email не налаштовано",
+      failed: "В кабінеті · Помилка email",
+      not_applicable: "Лише в кабінеті",
+    })[status] ?? status;
+
+  return (
+    <>
+      <PageHeader
+        title="Сповіщення платформи"
+        description="Єдиний журнал внутрішніх та email-сповіщень для мандрівників, власників і адміністраторів."
+      />
+      <DataTable
+        rows={rows}
+        getId={(n) => n.id}
+        search={(n) => `${n.title} ${n.body} ${n.event} ${n.emailTo ?? ""}`}
+        filters={[
+          {
+            key: "role",
+            label: "Роль",
+            get: (n) => n.role,
+            options: [
+              { value: "traveler", label: "Мандрівник" },
+              { value: "host", label: "Власник" },
+              { value: "admin", label: "Адміністратор" },
+            ],
+          },
+          {
+            key: "emailStatus",
+            label: "Доставка",
+            get: (n) => n.emailStatus,
+            options: [
+              { value: "sent", label: "Email надіслано" },
+              { value: "queued_unconfigured", label: "Email не підключено" },
+              { value: "failed", label: "Помилка email" },
+              { value: "not_applicable", label: "Лише в кабінеті" },
+            ],
+          },
+        ]}
+        columns={[
+          { key: "at", header: "Час", sort: (n) => n.createdAt, cell: (n) => fmtDateTime(n.createdAt) },
+          {
+            key: "title",
+            header: "Подія",
+            cell: (n) => (
+              <div className="max-w-md">
+                <p className="font-medium">{n.title}</p>
+                <p className="text-xs text-muted-foreground">{n.body}</p>
+              </div>
+            ),
+          },
+          {
+            key: "recipient",
+            header: "Отримувач",
+            cell: (n) => {
+              const user = app.users.find((u) => u.id === n.userId || (n.userUid && u.uid === n.userUid));
+              return (
+                <span>
+                  {user?.name ?? n.emailTo ?? n.userId}
+                  <br />
+                  <span className="text-xs text-muted-foreground">{ROLE_LABELS[n.role]}</span>
+                </span>
+              );
+            },
+          },
+          { key: "delivery", header: "Канал", cell: (n) => emailStatusLabel(n.emailStatus) },
+          { key: "read", header: "Статус", cell: (n) => (n.read ? "Прочитано" : "Нове") },
+        ]}
+      />
+      {!rows.length && (
+        <Empty
+          title="Сповіщень ще немає"
+          text="Сповіщення створюються автоматично під час реєстрації, бронювання, оплати, скасування, модерації та оновлення юридичних документів."
+        />
+      )}
     </>
   );
 }

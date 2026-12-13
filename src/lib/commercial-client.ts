@@ -491,3 +491,40 @@ export async function cleanupTestDataRemote(): Promise<TestCleanupResult> {
   };
 }
 
+export interface ServerAdminAccessResult {
+  authorized: boolean;
+  verifiedByServer: boolean;
+  role?: string;
+  error?: string;
+}
+
+/**
+ * Verifies admin privileges against the server-side GET /api/admin/access endpoint.
+ * Prevents client-side role spoofing by validating the Supabase JWT and profiles.role on the server.
+ */
+export async function verifyServerAdminAccess(): Promise<ServerAdminAccessResult> {
+  try {
+    const res = await fetch("/api/admin/access", {
+      method: "GET",
+      headers: await buildAuthHeaders(),
+      cache: "no-store",
+    });
+    const data = (await res.json()) as {
+      authorized?: boolean;
+      role?: string;
+      error?: string;
+    };
+    if (res.ok && data.authorized === true) {
+      return { authorized: true, verifiedByServer: true, role: data.role ?? "admin" };
+    }
+    return {
+      authorized: false,
+      verifiedByServer: true,
+      ...(data.role ? { role: data.role } : {}),
+      ...(data.error ? { error: data.error } : {}),
+    };
+  } catch {
+    return { authorized: false, verifiedByServer: false, error: "Помилка перевірки доступу" };
+  }
+}
+

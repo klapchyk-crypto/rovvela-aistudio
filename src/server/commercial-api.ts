@@ -2026,5 +2026,30 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
     }
   }
 
+  if (path === "/api/admin/access" && method === "GET") {
+    const caller = await verifyBearerAuth(request);
+    if (!caller) {
+      return json({ authorized: false, error: "Потрібна авторизація" }, 401);
+    }
+    if (!caller.emailVerified) {
+      return json(
+        { authorized: false, error: "Необхідно підтвердити електронну пошту" },
+        403,
+      );
+    }
+    if (!caller.isAdmin) {
+      return json(
+        { authorized: false, role: caller.role ?? "traveler", error: "Доступ лише для адміністраторів" },
+        403,
+      );
+    }
+    return json({
+      authorized: true,
+      uid: caller.uid,
+      email: caller.email,
+      role: "admin",
+    });
+  }
+
   return json({ error: `Маршрут ${path} не знайдено` }, 404);
 }

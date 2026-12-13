@@ -9,6 +9,16 @@ export interface SupabaseAuthUser {
   photoURL: string | null;
 }
 
+export type OAuthProviderId = "google" | "apple" | "facebook";
+
+export interface AuthProviderAvailability {
+  email: boolean;
+  google: boolean;
+  apple: boolean;
+  facebook: boolean;
+  loaded: boolean;
+}
+
 interface PublicRuntimeSupabaseConfig {
   supabaseUrl?: string;
   supabasePublishableKey?: string;
@@ -20,17 +30,21 @@ declare global {
   }
 }
 
-const BUILD_SUPABASE_URL = String(import.meta.env.VITE_SUPABASE_URL ?? "")
+const BUILD_SUPABASE_URL = String(import.meta.env["VITE_SUPABASE_URL"] ?? "")
   .trim()
   .replace(/\/+$/, "");
 const BUILD_SUPABASE_PUBLISHABLE_KEY = String(
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? import.meta.env.VITE_SUPABASE_ANON_KEY ?? "",
+  import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ??
+    import.meta.env["VITE_SUPABASE_ANON_KEY"] ??
+    "",
 ).trim();
 
 let runtimeSupabaseConfig: PublicRuntimeSupabaseConfig | null = null;
 let runtimeFetchPromise: Promise<void> | null = null;
 let browserClient: SupabaseClient | null = null;
 let browserClientCacheKey = "";
+let cachedProviderAvailability: AuthProviderAvailability | null = null;
+let providerFetchPromise: Promise<AuthProviderAvailability> | null = null;
 
 function isValidPublicSupabaseUrl(url: string): boolean {
   return Boolean(
@@ -178,7 +192,10 @@ export function formatAuthError(err: unknown): string {
     return "Забагато спроб. Зачекайте кілька хвилин і спробуйте знову.";
   }
   if (lower.includes("provider is not enabled")) {
-    return "Вхід через Google ще не активовано у налаштуваннях Supabase Authentication.";
+    return "Обраний спосіб входу ще не активовано у налаштуваннях Supabase Authentication.";
+  }
+  if (lower.includes("access_denied") || lower.includes("cancel")) {
+    return "Авторизацію скасовано користувачем.";
   }
   if (lower.includes("otp_expired") || lower.includes("invalid or has expired")) {
     return "Посилання для підтвердження недійсне або його термін дії минув. Надішліть лист повторно.";
@@ -189,16 +206,122 @@ export function formatAuthError(err: unknown): string {
   return message || "Помилка авторизації. Спробуйте ще раз.";
 }
 
-export async function signInWithGoogle(): Promise<void> {
+/**
+ * Queries Supabase Auth public /auth/v1/settings endpoint to detect which OAuth providers
+ * are actually enabled and configured (never shows an unconfigured provider as active).
+ */
+export async function fetchAuthProviderAvailability(
+  forceRefresh = false,
+): Promise<AuthProviderAvailability> {
+  if (!forceRefresh && cachedProviderAvailability) {
+    return cachedProviderAvailability;
+  }
+  const fallback: AuthProviderAvailability = {
+    email: true,
+    google: false,
+    apple: false,
+    facebook: false,
+    loaded: false,
+  };
+  if (typeof window === "undefined" || import.meta.env.MODE === "test") {
+    return fallback;
+  }
+  await ensurePublicSupabaseConfigLoaded();
+  const { url, key } = resolvePublicSupabaseConfig();
+  if (!isValidPublicSupabaseUrl(url) || !key) {
+    return fallback;
+  }
+  if (!providerFetchPromise || forceRefresh) {
+    providerFetchPromise = fetch(`${url}/auth/v1/settings`, {
+      headers: { apikey: key },
+      cache: "no-store",
+    })
+      .then(async (res) => {
+        if (!res.ok) return fallback;
+        const data = (await res.json()) as { external?: Record<string, unknown> };
+        const ext = data?.external ?? {};
+        const result: AuthProviderAvailability = {
+          email: ext["email"] !== false,
+          google: ext["google"] === true,
+          apple: ext["apple"] === true,
+          facebook: ext["facebook"] === true,
+          loaded: true,
+        };
+        cachedProviderAvailability = result;
+        return result;
+      })
+      .catch(() => fallback)
+      .finally(() => {
+        providerFetchPromise = null;
+      });
+  }
+  return providerFetchPromise;
+}
+
+/**
+ * Reads and clears any OAuth / email callback error returned in URL query or hash.
+ */
+export function consumeUrlAuthFeedback(): { errorMessage: string | null; isRecovery: boolean } {
+  if (typeof window === "undefined") {
+    return { errorMessage: null, isRecovery: false };
+  }
+  const searchParams = new URLSearchParams(window.location.search);
+  const hashRaw = window.location.hash.startsWith("#")
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  const hashParams = new URLSearchParams(hashRaw);
+
+  const errCode = searchParams.get("error") || hashParams.get("error") || "";
+  const errDesc =
+    searchParams.get("error_description") || hashParams.get("error_description") || "";
+  const isRecovery =
+    searchParams.get("type") === "recovery" || hashParams.get("type") === "recovery";
+
+  if (errCode || errDesc) {
+    searchParams.delete("error");
+    searchParams.delete("error_code");
+    searchParams.delete("error_description");
+    const nextSearch = searchParams.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`;
+    window.history.replaceState({}, "", cleanUrl);
+    return {
+      errorMessage: formatAuthError(new Error(errDesc || errCode)),
+      isRecovery,
+    };
+  }
+  return { errorMessage: null, isRecovery };
+}
+
+export async function signInWithOAuthProvider(provider: OAuthProviderId): Promise<void> {
+  const availability = await fetchAuthProviderAvailability();
+  if (availability.loaded && !availability[provider]) {
+    const label =
+      provider === "google" ? "Google" : provider === "apple" ? "Apple" : "Facebook";
+    throw new Error(
+      `Вхід через ${label} ще не активовано у налаштуваннях Supabase Authentication.`,
+    );
+  }
   const client = await requireClient();
   const redirectTo = getAuthRedirectUrl("/login");
   const { error } = await client.auth.signInWithOAuth({
-    provider: "google",
+    provider,
     options: redirectTo ? { redirectTo } : {},
   });
   if (error) {
     throw new Error(formatAuthError(error));
   }
+}
+
+export async function signInWithGoogle(): Promise<void> {
+  await signInWithOAuthProvider("google");
+}
+
+export async function signInWithApple(): Promise<void> {
+  await signInWithOAuthProvider("apple");
+}
+
+export async function signInWithFacebook(): Promise<void> {
+  await signInWithOAuthProvider("facebook");
 }
 
 export async function registerWithEmail(
@@ -288,6 +411,17 @@ export async function sendPasswordReset(email: string): Promise<void> {
   }
 }
 
+export async function updateUserPassword(newPassword: string): Promise<void> {
+  if (newPassword.length < 8) {
+    throw new Error("Новий пароль має містити щонайменше 8 символів.");
+  }
+  const client = await requireClient();
+  const { error } = await client.auth.updateUser({ password: newPassword });
+  if (error) {
+    throw new Error(formatAuthError(error));
+  }
+}
+
 export async function reloadCurrentUser(): Promise<SupabaseAuthUser | null> {
   const client = getSupabaseBrowserClient();
   if (!client) return null;
@@ -312,7 +446,7 @@ export async function getCurrentAuthUser(): Promise<SupabaseAuthUser | null> {
 }
 
 export function subscribeAuthState(
-  callback: (user: SupabaseAuthUser | null, session: Session | null) => void,
+  callback: (user: SupabaseAuthUser | null, session: Session | null, event?: string) => void,
 ): () => void {
   let disposed = false;
   let unsubscribeInner: (() => void) | null = null;
@@ -344,12 +478,12 @@ export function subscribeAuthState(
 
     void client.auth.getSession().then(({ data }) => {
       if (!disposed) {
-        callback(toAuthUser(data.session?.user), data.session ?? null);
+        callback(toAuthUser(data.session?.user), data.session ?? null, "INITIAL_SESSION");
       }
     });
-    const { data: sub } = client.auth.onAuthStateChange((_event, session) => {
+    const { data: sub } = client.auth.onAuthStateChange((event, session) => {
       if (!disposed) {
-        callback(toAuthUser(session?.user), session ?? null);
+        callback(toAuthUser(session?.user), session ?? null, event);
       }
     });
     unsubscribeInner = () => sub.subscription.unsubscribe();
@@ -365,12 +499,12 @@ export function subscribeAuthState(
       if (hydratedClient) {
         attach(hydratedClient);
       } else {
-        callback(null, null);
+        callback(null, null, "UNCONFIGURED");
       }
     });
   } else {
     queueMicrotask(() => {
-      if (!disposed) callback(null, null);
+      if (!disposed) callback(null, null, "UNCONFIGURED");
     });
   }
 

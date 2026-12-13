@@ -48,7 +48,7 @@ export function isLocalOrigin(origin: string): boolean {
 export function getCanonicalOrigin(): string {
   const viteOrigin =
     typeof import.meta !== "undefined" && import.meta.env
-      ? normalizeOrigin(import.meta.env.VITE_APP_URL as string | undefined)
+      ? normalizeOrigin(import.meta.env["VITE_APP_URL"] as string | undefined)
       : "";
   if (viteOrigin) return viteOrigin;
 
@@ -117,7 +117,7 @@ export function resolveAuthOrigin(options?: ResolveAuthOriginOptions): string {
       ? normalizeOrigin(options.configuredOrigin)
       : normalizeOrigin(
           typeof import.meta !== "undefined" && import.meta.env
-            ? (import.meta.env.VITE_APP_URL as string | undefined)
+            ? (import.meta.env["VITE_APP_URL"] as string | undefined)
             : undefined,
         ) ||
         normalizeOrigin(

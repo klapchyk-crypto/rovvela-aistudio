@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Clock,
   DoorOpen,
+  Flag,
   Images,
   MapPin,
   MessageSquare,
@@ -38,6 +39,7 @@ import {
   getLockedBookingsForAvailability,
   isDemoListingRecord,
   loginWithGoogle,
+  reportListing,
   sendTravelerMessage,
   setRole,
   useApp,
@@ -443,6 +445,8 @@ export function ListingPage() {
   const [msgOpen, setMsgOpen] = useState(false);
   const [msgText, setMsgText] = useState("");
   const [authBusy, setAuthBusy] = useState(false);
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportText, setReportText] = useState("");
   const listing = app.listings.find((l) => l.id === id);
 
   if (!listing) {
@@ -516,6 +520,19 @@ export function ListingPage() {
       });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Не вдалося надіслати повідомлення");
+    }
+  };
+
+  const handleReportListing = () => {
+    try {
+      reportListing(listing.id, reportText);
+      setReportText("");
+      setReportOpen(false);
+      toast.success("Скаргу надіслано адміністраторам", {
+        description: "Ми перевіримо це оголошення та вживемо заходів у разі порушень.",
+      });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Не вдалося надіслати скаргу");
     }
   };
 
@@ -706,9 +723,14 @@ export function ListingPage() {
                   </p>
                 </div>
               </div>
-              <Button variant="outline" size="sm" onClick={() => setMsgOpen(true)}>
-                <MessageSquare /> Написати власнику
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button variant="outline" size="sm" onClick={() => setMsgOpen(true)}>
+                  <MessageSquare /> Написати власнику
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setReportOpen(true)}>
+                  <Flag /> Поскаржитися
+                </Button>
+              </div>
             </section>
           )}
 
@@ -819,6 +841,51 @@ export function ListingPage() {
                 </Button>
                 <Button type="submit" disabled={!msgText.trim()}>
                   Надіслати
+                </Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={reportOpen} onOpenChange={setReportOpen}>
+        <DialogContent>
+          <DialogTitle>Поскаржитися на оголошення</DialogTitle>
+          <DialogDescription>{listing.title}</DialogDescription>
+          {!session.uid ? (
+            <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">
+                Увійдіть в акаунт, щоб надіслати скаргу адміністрації ROVVELA.
+              </p>
+              <Button variant="outline" asChild>
+                <Link to="/login">Увійти в акаунт</Link>
+              </Button>
+            </div>
+          ) : !session.emailVerified ? (
+            <EmailVerificationCard compact />
+          ) : (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                handleReportListing();
+              }}
+            >
+              <textarea
+                required
+                minLength={5}
+                rows={4}
+                value={reportText}
+                onChange={(e) => setReportText(e.target.value)}
+                placeholder="Опишіть, що саме викликає підозру або порушує правила платформи…"
+                className={`${inputClass} h-auto py-2`}
+              />
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setReportOpen(false)}>
+                  Скасувати
+                </Button>
+                <Button type="submit" variant="destructive" disabled={reportText.trim().length < 5}>
+                  Надіслати скаргу
                 </Button>
               </div>
             </form>

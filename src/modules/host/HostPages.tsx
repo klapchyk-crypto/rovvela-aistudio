@@ -114,7 +114,7 @@ export function HostOverview() {
           label="Мої об'єкти"
           value={mine.length}
           icon={<Home />}
-          hint={`${mine.filter((l) => l.status === "published").length} активних · ${mine.filter((l) => l.status === "moderation").length} на модерації`}
+          hint={`${mine.filter((l) => l.status === "published").length} активних · ${mine.filter((l) => l.status === "moderation").length} на перевірці`}
         />
         <StatCard
           label="Бронювання"
@@ -188,15 +188,19 @@ export function HostListings() {
   const host = currentUser(app);
   const mine = app.listings.filter((l) => isOwnerOfListing(l, host));
   const edit = (l: Listing) => {
-    editListingAsDraft(l.id);
-    void navigate({ to: "/host/add" });
+    try {
+      editListingAsDraft(l.id);
+      void navigate({ to: "/host/add" });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Неможливо редагувати цей об'єкт");
+    }
   };
 
   return (
     <>
       <PageHeader
         title="Мої об'єкти"
-        description="Керуйте оголошеннями та відстежуйте перевірку."
+        description="Керуйте оголошеннями, переглядами, бронюваннями та статусом публікації."
         actions={
           <Button asChild>
             <Link to="/host/add">
@@ -268,6 +272,13 @@ export function HostListings() {
             header: "Перегляди",
             sort: (l) => l.views,
             cell: (l) => l.views,
+            wide: true,
+          },
+          {
+            key: "bookings",
+            header: "Бронювання",
+            sort: (l) => app.bookings.filter((b) => b.listingId === l.id).length,
+            cell: (l) => app.bookings.filter((b) => b.listingId === l.id).length,
             wide: true,
           },
           {

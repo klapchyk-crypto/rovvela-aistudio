@@ -7,9 +7,12 @@ import {
   reloadCurrentUser,
   resendVerificationEmail,
   sendPasswordReset,
+  signInWithApple,
   signInWithEmail,
+  signInWithFacebook,
   signInWithGoogle,
   subscribeAuthState,
+  updateUserPassword,
   type SupabaseAuthUser,
 } from "@/lib/supabase";
 import {
@@ -18,7 +21,14 @@ import {
 } from "@/lib/commercial-client";
 import { DEMO_ACCOUNT } from "./catalog";
 import { addDays, toISODate } from "./format";
-import { CURRENT_LEGAL_VERSION, DEFAULT_LEGAL_DOCS } from "./legal-defaults";
+import {
+  CURRENT_HOST_LEGAL_VERSION,
+  CURRENT_LEGAL_VERSION,
+  DEFAULT_LEGAL_DOCS,
+  getLegalDocList,
+  MANDATORY_HOST_SLUGS,
+  MANDATORY_REGISTRATION_SLUGS,
+} from "./legal-defaults";
 import {
   calcFinancialBreakdown,
   calcHostBalances,
@@ -30,8 +40,8 @@ import {
 } from "./pricing";
 import {
   DECISIONS,
+  evaluateListingSafety,
   isVisibleToTravelers,
-  statusAfterSubmit,
   validateForm,
   type Decision,
 } from "./rules";
@@ -52,6 +62,7 @@ import {
   persistDeleteListing,
   persistDraft,
   persistFavorites,
+  persistLegalDocumentVersion,
   persistListing,
   persistNewReview,
   persistNewTicket,
@@ -64,6 +75,7 @@ import {
   persistThreadRead,
   persistTicketPatch,
   persistUserFields,
+  persistUserLegalConsents,
   seedSupabaseDemoData,
   subscribeLiveUpdates,
   subscribePublicCatalogUpdates,
@@ -82,8 +94,10 @@ import type {
   HostPayoutSettings,
   LegalDocSlug,
   LegalDocument,
+  LegalDocumentVersion,
   Listing,
   ListingForm,
+  ListingStatus,
   Payment,
   PayoutRequest,
   PayoutRequestStatus,
@@ -95,6 +109,7 @@ import type {
   Ticket,
   TicketStatus,
   User,
+  UserLegalConsent,
 } from "./types";
 
 function mergeCanonicalRegions(existing: AppState["regions"]): AppState["regions"] {
@@ -139,6 +154,7 @@ const INITIAL_AUTH: AuthSession = {
   photoURL: null,
   isAdmin: false,
   isTester: false,
+  passwordRecovery: false,
   dbSeeded: null,
   syncing: false,
 };
@@ -407,6 +423,8 @@ export async function refreshFromSupabase() {
         legalDocs: loadedData.dbSeeded
           ? (loadedData.state.legalDocs ?? DEFAULT_LEGAL_DOCS)
           : DEFAULT_LEGAL_DOCS,
+        legalDocVersions: loadedData.state.legalDocVersions ?? prev.legalDocVersions ?? [],
+        legalConsents: loadedData.state.legalConsents ?? prev.legalConsents ?? [],
         reviews: loadedData.dbSeeded ? (loadedData.state.reviews ?? []) : fallback.reviews,
         tickets: loadedData.dbSeeded ? (loadedData.state.tickets ?? []) : fallback.tickets,
         threads: loadedData.dbSeeded ? (loadedData.state.threads ?? []) : fallback.threads,
@@ -425,6 +443,7 @@ export async function refreshFromSupabase() {
         photoURL: activeAuthUser.photoURL,
         isAdmin: loadedData.isAdmin,
         isTester: Boolean(loadedData.isAdmin || loadedData.currentUserRecord.isTester),
+        passwordRecovery: Boolean(authSession.passwordRecovery),
         dbSeeded: loadedData.dbSeeded,
         syncing: false,
       };
@@ -460,6 +479,8 @@ export async function refreshFromSupabase() {
           listings: pub.state.listings ?? [],
           reviews: pub.state.reviews ?? [],
           legalDocs: pub.state.legalDocs ?? DEFAULT_LEGAL_DOCS,
+          legalDocVersions: [],
+          legalConsents: [],
           bookings: [],
           payments: [],
           payoutRequests: [],
@@ -498,11 +519,19 @@ export function initSupabaseSync(): () => void {
   if (syncInitialized) return () => {};
   syncInitialized = true;
 
-  const unsubAuth = subscribeAuthState((user) => {
+  const unsubAuth = subscribeAuthState((user, _session, event) => {
     activeAuthUser = user;
+    if (event === "PASSWORD_RECOVERY") {
+      authSession = { ...authSession, passwordRecovery: true };
+      emitAuth();
+    }
     if (!user) {
       liveUnsub?.();
       liveUnsub = null;
+      if (authSession.passwordRecovery) {
+        authSession = { ...authSession, passwordRecovery: false };
+        emitAuth();
+      }
     }
     void refreshFromSupabase();
   });
@@ -519,14 +548,104 @@ export async function loginWithGoogle(): Promise<void> {
   await signInWithGoogle();
 }
 
+export async function loginWithApple(): Promise<void> {
+  await signInWithApple();
+}
+
+export async function loginWithFacebook(): Promise<void> {
+  await signInWithFacebook();
+}
+
+export function setPasswordRecoveryMode(active: boolean): void {
+  authSession = { ...authSession, passwordRecovery: active };
+  emitAuth();
+}
+
+export async function completePasswordReset(newPassword: string): Promise<void> {
+  await updateUserPassword(newPassword);
+  authSession = { ...authSession, passwordRecovery: false };
+  emitAuth();
+}
+
 export async function registerWithEmailAccount(
   name: string,
   email: string,
   password: string,
+  options?: { marketingConsent?: boolean },
 ): Promise<{ verificationSent: boolean }> {
   const result = await registerWithEmail(name, email, password);
   activeAuthUser = result.user;
   await refreshFromSupabase();
+  const marketingConsent = Boolean(options?.marketingConsent);
+  if (result.user?.uid) {
+    const ts = now();
+    const docs = getLegalDocList(getState().legalDocs);
+    const createdConsents: UserLegalConsent[] = MANDATORY_REGISTRATION_SLUGS.map((slug) => {
+      const doc = docs.find((d) => d.slug === slug);
+      return {
+        id: uid("cns"),
+        userId: result.user!.uid,
+        userUid: result.user!.uid,
+        userEmail: result.user!.email ?? email.trim().toLowerCase(),
+        userName: name.trim() || result.user!.displayName || email.trim(),
+        documentSlug: slug,
+        documentTitle: doc?.title ?? slug,
+        documentVersion: doc?.version ?? CURRENT_LEGAL_VERSION,
+        consentType: "mandatory_registration",
+        accepted: true,
+        ...(doc?.effectiveDate ? { effectiveDate: doc.effectiveDate } : {}),
+        acceptedAt: ts,
+      };
+    });
+    createdConsents.push({
+      id: uid("cns"),
+      userId: result.user.uid,
+      userUid: result.user.uid,
+      userEmail: result.user.email ?? email.trim().toLowerCase(),
+      userName: name.trim() || result.user.displayName || email.trim(),
+      documentSlug: "marketing",
+      documentTitle: "Опціональна згода на маркетингові та сервісні новини",
+      documentVersion: CURRENT_LEGAL_VERSION,
+      consentType: "optional_marketing",
+      accepted: marketingConsent,
+      acceptedAt: ts,
+    });
+    setState((s) => ({
+      ...s,
+      users: s.users.map((u) =>
+        u.id === result.user!.uid || u.uid === result.user!.uid
+          ? {
+              ...u,
+              legalAcceptedAt: ts,
+              legalVersion: CURRENT_LEGAL_VERSION,
+              marketingConsent,
+              marketingConsentUpdatedAt: ts,
+            }
+          : u,
+      ),
+      legalConsents: [...createdConsents, ...(s.legalConsents ?? [])],
+    }));
+    if (canWriteSupabase(false)) {
+      void persistUserFields(result.user.uid, {
+        legalAcceptedAt: ts,
+        legalVersion: CURRENT_LEGAL_VERSION,
+        marketingConsent,
+        marketingConsentUpdatedAt: ts,
+      }).catch(() => {});
+      void persistUserLegalConsents(createdConsents).catch(() => {});
+    }
+    void emitCommercialNotification({
+      userId: result.user.uid,
+      userUid: result.user.uid,
+      role: "traveler",
+      event: "account_registered",
+      title: "Вітаємо у ROVVELA",
+      body: result.verificationSent
+        ? "Акаунт створено. Підтвердіть електронну пошту за посиланням із листа, щоб активувати бронювання та кабінет власника."
+        : "Акаунт створено та активовано. Ви можете бронювати житло або перейти до кабінету власника.",
+      link: "/profile",
+    }).catch(() => {});
+  }
   return { verificationSent: result.verificationSent };
 }
 
@@ -614,6 +733,21 @@ export function isOwnerOfListing(
     Boolean(l.hostUid && l.hostUid === user.id) ||
     l.hostId === user.id
   );
+}
+
+function isAdminActor(s: AppState): boolean {
+  if (isTestEnvironment()) {
+    return s.role === "admin" || authSession.isAdmin;
+  }
+  return Boolean(authSession.isAdmin);
+}
+
+function assertCanManageListing(s: AppState, listing: Listing): void {
+  if (isAdminActor(s)) return;
+  const me = currentUser(s);
+  if (!me || !isOwnerOfListing(listing, me)) {
+    throw new Error("У вас немає прав для керування чужим оголошенням");
+  }
 }
 
 export function isHostOfRecord(
@@ -1270,6 +1404,10 @@ export function editListingAsDraft(id: string) {
   setState((s) => {
     const l = s.listings.find((x) => x.id === id);
     if (!l) return s;
+    assertCanManageListing(s, l);
+    if (l.status === "blocked" && !isAdminActor(s)) {
+      throw new Error("Заблоковане оголошення може змінити або відновити лише адміністратор");
+    }
     const {
       id: _i,
       status: _s,
@@ -1294,7 +1432,12 @@ export function editListingAsDraft(id: string) {
   }
 }
 
-/** Sends the draft for review. The listing becomes "moderation" and is not public. */
+/**
+ * Validates and submits the draft.
+ * Valid listings without safety flags auto-publish immediately ("published").
+ * Suspicious listings (or listings under admin hold / strict pre-moderation)
+ * are automatically routed to manual review ("moderation") with clear reasons.
+ */
 export function submitDraft(): string {
   assertCommercialWriteAllowed();
   let listingId = "";
@@ -1308,19 +1451,60 @@ export function submitDraft(): string {
       throw new Error("Заповніть обов’язкові поля та погодьтеся з правилами");
     }
     const me = currentUser(s);
+    const adminActor = isAdminActor(s);
     const hostId = me?.id ?? DEMO_ACCOUNT.host;
     const hostUid = me?.uid ?? authSession.uid ?? hostId;
+
+    const existing = d.listingId ? s.listings.find((x) => x.id === d.listingId) : undefined;
+    if (d.listingId) {
+      if (!existing) throw new Error("Об'єкт не знайдено");
+      assertCanManageListing(s, existing);
+      if (existing.status === "blocked" && !adminActor) {
+        throw new Error("Заблоковане оголошення може відновити лише адміністратор");
+      }
+    }
+
+    const safety = evaluateListingSafety(d.form, s.settings, {
+      existingListings: s.listings,
+      ...(d.listingId ? { editingListingId: d.listingId } : {}),
+    });
+
+    const requiresAdminRecheck =
+      Boolean(existing) &&
+      !adminActor &&
+      (existing!.status === "rejected" ||
+        existing!.status === "needs_fixes" ||
+        (existing!.status === "paused" && existing!.pausedBy === "admin"));
+
+    const status: ListingStatus = requiresAdminRecheck ? "moderation" : safety.status;
+    const noteParts: string[] = [];
+    if (!safety.passed && safety.reasons.length > 0) {
+      noteParts.push(`Автоматична перевірка безпеки: ${safety.reasons.join("; ")}`);
+    }
+    if (requiresAdminRecheck) {
+      noteParts.push("Повторна перевірка після рішення адміністратора");
+    }
+    if (status === "moderation" && noteParts.length === 0 && s.settings.premoderation) {
+      noteParts.push("Увімкнено обов’язкову ручну премодерацію платформи");
+    }
+    const moderationNote = status === "moderation" ? noteParts.join(". ") : "";
+
     const entry = {
       at: now(),
       actor: me?.name ?? "Власник",
-      action: d.listingId
-        ? "Оновлено та повторно надіслано на перевірку"
-        : "Об'єкт створено та надіслано на перевірку",
-      note: "",
+      action:
+        status === "published"
+          ? d.listingId
+            ? "Оновлено та автоматично опубліковано"
+            : "Об'єкт створено та автоматично опубліковано"
+          : d.listingId
+            ? "Оновлено та направлено на перевірку безпеки"
+            : "Об'єкт створено та направлено на перевірку безпеки",
+      note: moderationNote,
     };
-    const status = statusAfterSubmit();
+
     let listings: Listing[];
-    if (d.listingId) {
+    if (d.listingId && existing) {
       listingId = d.listingId;
       isNew = false;
       listings = s.listings.map((l) => {
@@ -1331,7 +1515,7 @@ export function submitDraft(): string {
           category: d.form.category as CategoryId,
           status,
           pausedBy: "",
-          moderationNote: "",
+          moderationNote,
           updatedAt: now(),
           history: [...l.history, entry],
         };
@@ -1348,7 +1532,7 @@ export function submitDraft(): string {
         hostId,
         hostUid,
         pausedBy: "",
-        moderationNote: "",
+        moderationNote,
         rating: 0,
         reviewsCount: 0,
         views: 0,
@@ -1358,7 +1542,12 @@ export function submitDraft(): string {
       };
       listings = [savedListing, ...s.listings];
     }
-    createdNotice = createNoticeRecord(hostId, hostUid, `«${d.form.title}» передано на модерацію`);
+
+    const noticeText =
+      status === "published"
+        ? `«${d.form.title}» автоматично опубліковано та доступне в каталозі`
+        : `«${d.form.title}» направлено на перевірку безпеки${safety.reasons[0] ? `: ${safety.reasons[0]}` : ""}`;
+    createdNotice = createNoticeRecord(hostId, hostUid, noticeText);
     return notify({ ...s, listings, draft: null }, hostId, createdNotice.text, createdNotice);
   });
 
@@ -1374,12 +1563,28 @@ export function submitDraft(): string {
   return listingId;
 }
 
+export function reportListing(listingId: string, reason: string): string {
+  assertCommercialWriteAllowed();
+  const cleanReason = reason.trim();
+  if (cleanReason.length < 5) {
+    throw new Error("Опишіть причину скарги (щонайменше 5 символів)");
+  }
+  const s = getState();
+  const listing = s.listings.find((l) => l.id === listingId);
+  if (!listing) throw new Error("Об'єкт не знайдено");
+  const fromRole = s.role === "host" ? "host" : "traveler";
+  return createTicket(fromRole, `Скарга на оголошення [${listing.id}]: ${listing.title}`, cleanReason);
+}
+
 // ---------- host: listings ----------
 export const hostPause = (id: string, pause: boolean) => {
   assertCommercialWriteAllowed();
   let updated: Listing | undefined;
-  setState((s) =>
-    patchListing(s, id, (l) => {
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) return s;
+    assertCanManageListing(s, target);
+    return patchListing(s, id, (l) => {
       if (pause && l.status !== "published") return l;
       if (!pause && !(l.status === "paused" && l.pausedBy === "host")) return l;
       updated = {
@@ -1398,8 +1603,8 @@ export const hostPause = (id: string, pause: boolean) => {
         ],
       };
       return updated;
-    }),
-  );
+    });
+  });
   if (canWriteSupabase() && updated) {
     void persistListing(updated, false).catch((err) =>
       reportAsyncError(err, "Не вдалося оновити статус об'єкта"),
@@ -1409,7 +1614,12 @@ export const hostPause = (id: string, pause: boolean) => {
 
 export const deleteListing = (id: string) => {
   assertCommercialWriteAllowed();
-  setState((s) => ({ ...s, listings: s.listings.filter((l) => l.id !== id) }));
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) return s;
+    assertCanManageListing(s, target);
+    return { ...s, listings: s.listings.filter((l) => l.id !== id) };
+  });
   if (canWriteSupabase()) {
     void persistDeleteListing(id).catch((err) => {
       reportAsyncError(err, "Не вдалося видалити об'єкт");
@@ -1421,8 +1631,11 @@ export const deleteListing = (id: string) => {
 export const toggleBlockedDate = (id: string, date: string) => {
   assertCommercialWriteAllowed();
   let updated: Listing | undefined;
-  setState((s) =>
-    patchListing(s, id, (l) => {
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) return s;
+    assertCanManageListing(s, target);
+    return patchListing(s, id, (l) => {
       updated = {
         ...l,
         updatedAt: now(),
@@ -1431,8 +1644,8 @@ export const toggleBlockedDate = (id: string, date: string) => {
           : [...l.blockedDates, date],
       };
       return updated;
-    }),
-  );
+    });
+  });
   if (canWriteSupabase() && updated) {
     void persistListing(updated, false).catch((err) => {
       reportAsyncError(err, "Не вдалося оновити календар");
@@ -1444,12 +1657,15 @@ export const toggleBlockedDate = (id: string, date: string) => {
 export const setSeasonal = (id: string, seasonal: SeasonalPrice[]) => {
   assertCommercialWriteAllowed();
   let updated: Listing | undefined;
-  setState((s) =>
-    patchListing(s, id, (l) => {
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) return s;
+    assertCanManageListing(s, target);
+    return patchListing(s, id, (l) => {
       updated = { ...l, updatedAt: now(), seasonal };
       return updated;
-    }),
-  );
+    });
+  });
   if (canWriteSupabase() && updated) {
     void persistListing(updated, false).catch((err) => {
       reportAsyncError(err, "Не вдалося зберегти сезонні ціни");
@@ -1461,12 +1677,15 @@ export const setSeasonal = (id: string, seasonal: SeasonalPrice[]) => {
 export const setMinNights = (id: string, minNights: number) => {
   assertCommercialWriteAllowed();
   let updated: Listing | undefined;
-  setState((s) =>
-    patchListing(s, id, (l) => {
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target) return s;
+    assertCanManageListing(s, target);
+    return patchListing(s, id, (l) => {
       updated = { ...l, updatedAt: now(), minNights };
       return updated;
-    }),
-  );
+    });
+  });
   if (canWriteSupabase() && updated) {
     void persistListing(updated, false).catch((err) => {
       reportAsyncError(err, "Не вдалося зберегти мінімальний термін");
@@ -3132,38 +3351,202 @@ export function markAppNotificationsRead(userId: string) {
 }
 
 // ---------- Stage 2.5: Legal Documents & User Consent ----------
-export function acceptLegalDocuments(version = CURRENT_LEGAL_VERSION) {
+export function acceptLegalDocuments(
+  version = CURRENT_LEGAL_VERSION,
+  options?: { marketingConsent?: boolean; consentType?: "mandatory_registration" | "mandatory_update" },
+) {
   assertVerifiedSession();
   const ts = now();
   let targetId = "";
+  const createdConsents: UserLegalConsent[] = [];
+  const consentType = options?.consentType ?? "mandatory_registration";
+
   setState((s) => {
     const me = currentUser(s);
     if (!me) return s;
     targetId = me.uid ?? me.id;
+    const docs = getLegalDocList(s.legalDocs);
+    for (const slug of MANDATORY_REGISTRATION_SLUGS) {
+      const doc = docs.find((d) => d.slug === slug);
+      createdConsents.push({
+        id: uid("cns"),
+        userId: me.id,
+        userUid: targetId,
+        userEmail: me.email,
+        userName: me.name,
+        documentSlug: slug,
+        documentTitle: doc?.title ?? slug,
+        documentVersion: doc?.version ?? version,
+        consentType,
+        accepted: true,
+        ...(doc?.effectiveDate ? { effectiveDate: doc.effectiveDate } : {}),
+        acceptedAt: ts,
+      });
+    }
+    if (typeof options?.marketingConsent === "boolean") {
+      createdConsents.push({
+        id: uid("cns"),
+        userId: me.id,
+        userUid: targetId,
+        userEmail: me.email,
+        userName: me.name,
+        documentSlug: "marketing",
+        documentTitle: "Опціональна згода на маркетингові та сервісні новини",
+        documentVersion: version,
+        consentType: "optional_marketing",
+        accepted: options.marketingConsent,
+        acceptedAt: ts,
+      });
+    }
     return {
       ...s,
       users: s.users.map((u) =>
-        u.id === me.id ? { ...u, legalAcceptedAt: ts, legalVersion: version } : u,
+        u.id === me.id
+          ? {
+              ...u,
+              legalAcceptedAt: ts,
+              legalVersion: version,
+              ...(typeof options?.marketingConsent === "boolean"
+                ? {
+                    marketingConsent: options.marketingConsent,
+                    marketingConsentUpdatedAt: ts,
+                  }
+                : {}),
+            }
+          : u,
       ),
+      legalConsents: [...createdConsents, ...(s.legalConsents ?? [])],
     };
   });
   if (targetId && canWriteSupabase(false)) {
-    void persistUserFields(targetId, { legalAcceptedAt: ts, legalVersion: version }).catch(() => {});
+    void persistUserFields(targetId, {
+      legalAcceptedAt: ts,
+      legalVersion: version,
+      ...(typeof options?.marketingConsent === "boolean"
+        ? {
+            marketingConsent: options.marketingConsent,
+            marketingConsentUpdatedAt: ts,
+          }
+        : {}),
+    }).catch(() => {});
+    if (createdConsents.length) {
+      void persistUserLegalConsents(createdConsents).catch(() => {});
+    }
+  }
+}
+
+export function acceptHostLegalAgreement(version = CURRENT_HOST_LEGAL_VERSION) {
+  assertVerifiedSession();
+  const ts = now();
+  let targetId = "";
+  const createdConsents: UserLegalConsent[] = [];
+
+  setState((s) => {
+    const me = currentUser(s);
+    if (!me) return s;
+    targetId = me.uid ?? me.id;
+    const docs = getLegalDocList(s.legalDocs);
+    for (const slug of MANDATORY_HOST_SLUGS) {
+      const doc = docs.find((d) => d.slug === slug);
+      createdConsents.push({
+        id: uid("cns"),
+        userId: me.id,
+        userUid: targetId,
+        userEmail: me.email,
+        userName: me.name,
+        documentSlug: slug,
+        documentTitle: doc?.title ?? slug,
+        documentVersion: doc?.version ?? version,
+        consentType: "mandatory_host",
+        accepted: true,
+        ...(doc?.effectiveDate ? { effectiveDate: doc.effectiveDate } : {}),
+        acceptedAt: ts,
+      });
+    }
+    return {
+      ...s,
+      users: s.users.map((u) =>
+        u.id === me.id ? { ...u, hostTermsAcceptedAt: ts, hostTermsVersion: version } : u,
+      ),
+      legalConsents: [...createdConsents, ...(s.legalConsents ?? [])],
+    };
+  });
+
+  if (targetId && canWriteSupabase(false)) {
+    void persistUserFields(targetId, {
+      hostTermsAcceptedAt: ts,
+      hostTermsVersion: version,
+    }).catch(() => {});
+    if (createdConsents.length) {
+      void persistUserLegalConsents(createdConsents).catch(() => {});
+    }
+  }
+}
+
+export function updateMarketingConsent(accepted: boolean) {
+  assertVerifiedSession();
+  const ts = now();
+  let targetId = "";
+  let consentRecord: UserLegalConsent | undefined;
+
+  setState((s) => {
+    const me = currentUser(s);
+    if (!me) return s;
+    targetId = me.uid ?? me.id;
+    consentRecord = {
+      id: uid("cns"),
+      userId: me.id,
+      userUid: targetId,
+      userEmail: me.email,
+      userName: me.name,
+      documentSlug: "marketing",
+      documentTitle: "Опціональна згода на маркетингові та сервісні новини",
+      documentVersion: CURRENT_LEGAL_VERSION,
+      consentType: "optional_marketing",
+      accepted,
+      acceptedAt: ts,
+    };
+    return {
+      ...s,
+      users: s.users.map((u) =>
+        u.id === me.id
+          ? { ...u, marketingConsent: accepted, marketingConsentUpdatedAt: ts }
+          : u,
+      ),
+      legalConsents: [consentRecord, ...(s.legalConsents ?? [])],
+    };
+  });
+
+  if (targetId && canWriteSupabase(false)) {
+    void persistUserFields(targetId, {
+      marketingConsent: accepted,
+      marketingConsentUpdatedAt: ts,
+    }).catch(() => {});
+    if (consentRecord) {
+      void persistUserLegalConsents([consentRecord]).catch(() => {});
+    }
   }
 }
 
 export function updateLegalDocument(
   slug: LegalDocSlug,
-  patch: Pick<LegalDocument, "title" | "summary" | "content" | "version" | "requiresLawyerReview">,
+  patch: Pick<LegalDocument, "title" | "summary" | "content" | "version" | "requiresLawyerReview"> & {
+    effectiveDate?: string;
+    isMandatory?: boolean;
+    notifyUsersOnUpdate?: boolean;
+  },
 ) {
   assertCommercialWriteAllowed({ adminOnly: true });
   let savedDoc: LegalDocument | undefined;
+  let versionEntry: LegalDocumentVersion | undefined;
   let snapshot: AppState | undefined;
   let auditEntry: AuditEntry | undefined;
+  let notifyTargets: User[] = [];
 
   setState((s) => {
     const actor = currentUser(s)?.name ?? "Адміністратор";
-    const baseDocs = s.legalDocs?.length ? s.legalDocs : DEFAULT_LEGAL_DOCS;
+    const baseDocs = getLegalDocList(s.legalDocs);
+    const ts = now();
     const nextDocs = baseDocs.map((d) => {
       if (d.slug !== slug) return d;
       savedDoc = {
@@ -3172,14 +3555,40 @@ export function updateLegalDocument(
         summary: patch.summary.trim(),
         content: patch.content.trim(),
         version: patch.version.trim() || d.version,
+        effectiveDate: (patch.effectiveDate ?? d.effectiveDate ?? ts.slice(0, 10)).trim(),
+        isMandatory: patch.isMandatory ?? d.isMandatory ?? true,
         requiresLawyerReview: patch.requiresLawyerReview,
-        updatedAt: now(),
+        updatedAt: ts,
         updatedBy: actor,
       };
       return savedDoc;
     });
     if (!savedDoc) return s;
-    const nextState = { ...s, legalDocs: nextDocs };
+
+    versionEntry = {
+      id: uid("ldv"),
+      slug: savedDoc.slug,
+      title: savedDoc.title,
+      version: savedDoc.version,
+      effectiveDate: savedDoc.effectiveDate ?? ts.slice(0, 10),
+      summary: savedDoc.summary,
+      content: savedDoc.content,
+      isMandatory: savedDoc.isMandatory !== false,
+      requiresLawyerReview: savedDoc.requiresLawyerReview,
+      audience: savedDoc.audience ?? "all",
+      publishedAt: ts,
+      publishedBy: actor,
+    };
+
+    if (patch.notifyUsersOnUpdate && savedDoc.isMandatory !== false) {
+      notifyTargets = s.users.filter((u) => u.status === "active" && !u.email.endsWith(".example"));
+    }
+
+    const nextState: AppState = {
+      ...s,
+      legalDocs: nextDocs,
+      legalDocVersions: [versionEntry, ...(s.legalDocVersions ?? [])],
+    };
     snapshot = nextState;
     auditEntry = makeAuditEntry(
       s,
@@ -3201,5 +3610,24 @@ export function updateLegalDocument(
       reportAsyncError(err, "Не вдалося зберегти юридичний документ");
       void refreshFromSupabase();
     });
+    if (versionEntry) {
+      void persistLegalDocumentVersion(versionEntry).catch(() => {});
+    }
+  }
+
+  if (savedDoc && notifyTargets.length > 0) {
+    const docForNotice = savedDoc;
+    for (const user of notifyTargets.slice(0, 50)) {
+      void emitCommercialNotification({
+        userId: user.id,
+        userUid: user.uid ?? user.id,
+        role: user.role,
+        event: "legal_document_updated",
+        title: `Оновлено документ: ${docForNotice.title}`,
+        body: `Опубліковано нову редакцію v${docForNotice.version} (чинна з ${docForNotice.effectiveDate ?? docForNotice.updatedAt.slice(0, 10)}). Ознайомтеся з оновленими умовами ROVVELA.`,
+        emailTo: user.email,
+        link: `/legal/${docForNotice.slug}`,
+      }).catch(() => {});
+    }
   }
 }

@@ -18,7 +18,10 @@ import type {
   CategoryId,
   Draft,
   HostNotice,
+  LegalConsentType,
+  LegalDocSlug,
   LegalDocument,
+  LegalDocumentVersion,
   Listing,
   ListingStatus,
   Payment,
@@ -31,6 +34,7 @@ import type {
   Thread,
   Ticket,
   User,
+  UserLegalConsent,
 } from "./types";
 
 function nowIso(): string {
@@ -74,6 +78,18 @@ function mapProfileRow(row: Record<string, unknown>): User {
       : {}),
     ...(typeof row["legal_version"] === "string"
       ? { legalVersion: row["legal_version"] }
+      : {}),
+    ...(typeof row["host_terms_accepted_at"] === "string"
+      ? { hostTermsAcceptedAt: row["host_terms_accepted_at"] }
+      : {}),
+    ...(typeof row["host_terms_version"] === "string"
+      ? { hostTermsVersion: row["host_terms_version"] }
+      : {}),
+    ...(typeof row["marketing_consent"] === "boolean"
+      ? { marketingConsent: row["marketing_consent"] }
+      : {}),
+    ...(typeof row["marketing_consent_updated_at"] === "string"
+      ? { marketingConsentUpdatedAt: row["marketing_consent_updated_at"] }
       : {}),
     ...(row["is_tester"] ? { isTester: true } : {}),
   };
@@ -434,7 +450,7 @@ function mapSettingsRow(row: Record<string, unknown> | null): {
         row["category_commissions"] && typeof row["category_commissions"] === "object"
           ? (row["category_commissions"] as NonNullable<Settings["categoryCommissions"]>)
           : {},
-      premoderation: Boolean(row["premoderation"] ?? true),
+      premoderation: Boolean(row["premoderation"] ?? false),
       minPhotos: Number(row["min_photos"] ?? 3),
       maxPhotos: Number(row["max_photos"] ?? 10),
       minDescription: Number(row["min_description"] ?? 60),
@@ -447,6 +463,30 @@ function mapSettingsRow(row: Record<string, unknown> | null): {
       showDemoListings: row["show_demo_listings"] !== false,
       testModeEnabled: row["test_mode_enabled"] !== false,
       livePaymentsEnabled: row["live_payments_enabled"] === true,
+      ...(() => {
+        const req =
+          row["operator_requisites"] && typeof row["operator_requisites"] === "object"
+            ? (row["operator_requisites"] as Record<string, unknown>)
+            : null;
+        if (!req) return {};
+        return {
+          ...(typeof req["operatorLegalName"] === "string"
+            ? { operatorLegalName: req["operatorLegalName"] }
+            : {}),
+          ...(typeof req["operatorStatus"] === "string"
+            ? { operatorStatus: req["operatorStatus"] }
+            : {}),
+          ...(typeof req["operatorEdrpou"] === "string"
+            ? { operatorEdrpou: req["operatorEdrpou"] }
+            : {}),
+          ...(typeof req["operatorAddress"] === "string"
+            ? { operatorAddress: req["operatorAddress"] }
+            : {}),
+          ...(typeof req["operatorContactEmail"] === "string"
+            ? { operatorContactEmail: req["operatorContactEmail"] }
+            : {}),
+        };
+      })(),
     },
     disabledCategories: Array.isArray(row["disabled_categories"])
       ? (row["disabled_categories"] as CategoryId[])
@@ -459,6 +499,44 @@ function mapSettingsRow(row: Record<string, unknown> | null): {
       Array.isArray(row["legal_docs"]) && row["legal_docs"].length > 0
         ? (row["legal_docs"] as LegalDocument[])
         : DEFAULT_LEGAL_DOCS,
+  };
+}
+
+function mapLegalVersionRow(row: Record<string, unknown>): LegalDocumentVersion {
+  return {
+    id: String(row["id"] ?? ""),
+    slug: String(row["slug"] ?? "terms") as LegalDocSlug,
+    title: String(row["title"] ?? ""),
+    version: String(row["version"] ?? ""),
+    effectiveDate: String(row["effective_date"] ?? "").slice(0, 10),
+    summary: String(row["summary"] ?? ""),
+    content: String(row["content"] ?? ""),
+    isMandatory: Boolean(row["is_mandatory"]),
+    requiresLawyerReview: row["requires_lawyer_review"] !== false,
+    audience:
+      row["audience"] === "host" || row["audience"] === "traveler"
+        ? (row["audience"] as "host" | "traveler")
+        : "all",
+    publishedAt: String(row["created_at"] ?? nowIso()),
+    publishedBy: String(row["published_by"] ?? "Адміністратор"),
+  };
+}
+
+function mapUserConsentRow(row: Record<string, unknown>): UserLegalConsent {
+  const userUid = typeof row["auth_user_id"] === "string" ? row["auth_user_id"] : undefined;
+  return {
+    id: String(row["id"] ?? ""),
+    userId: String(row["user_id"] ?? ""),
+    ...(userUid ? { userUid } : {}),
+    documentSlug: String(row["document_slug"] ?? "terms") as UserLegalConsent["documentSlug"],
+    documentTitle: String(row["document_title"] ?? ""),
+    documentVersion: String(row["document_version"] ?? ""),
+    consentType: String(row["consent_type"] ?? "mandatory_registration") as LegalConsentType,
+    accepted: row["accepted"] !== false,
+    ...(typeof row["effective_date"] === "string"
+      ? { effectiveDate: row["effective_date"].slice(0, 10) }
+      : {}),
+    acceptedAt: String(row["accepted_at"] ?? nowIso()),
   };
 }
 
@@ -618,6 +696,8 @@ export async function loadAuthenticatedUserData(
     favsRes,
     usersRes,
     auditRes,
+    legalVersionsRes,
+    legalConsentsRes,
   ] = await Promise.all([
     client.from("platform_settings").select("*").eq("id", "platform").maybeSingle(),
     client.from("listings").select("*"),
@@ -639,6 +719,18 @@ export async function loadAuthenticatedUserData(
     isAdmin
       ? client.from("admin_logs").select("*").order("created_at", { ascending: false }).limit(200)
       : Promise.resolve({ data: [] as Record<string, unknown>[] }),
+    client
+      .from("legal_document_versions")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(200)
+      .then((r) => (r.error ? { data: [] as Record<string, unknown>[] } : r)),
+    client
+      .from("user_legal_consents")
+      .select("*")
+      .order("accepted_at", { ascending: false })
+      .limit(300)
+      .then((r) => (r.error ? { data: [] as Record<string, unknown>[] } : r)),
   ]);
 
   const mappedSettings = mapSettingsRow((settingsRes.data as Record<string, unknown> | null) ?? null);
@@ -665,6 +757,12 @@ export async function loadAuthenticatedUserData(
     String(r["listing_id"] ?? ""),
   );
   const audit = ((auditRes.data ?? []) as Record<string, unknown>[]).map(mapAuditRow);
+  const legalDocVersions = ((legalVersionsRes.data ?? []) as Record<string, unknown>[]).map(
+    mapLegalVersionRow,
+  );
+  const legalConsents = ((legalConsentsRes.data ?? []) as Record<string, unknown>[]).map(
+    mapUserConsentRow,
+  );
 
   const rawUsers = ((usersRes.data ?? []) as Record<string, unknown>[]).map((r) =>
     isAdmin ? mapProfileRow(r) : mapPublicHostRow(r),
@@ -695,6 +793,8 @@ export async function loadAuthenticatedUserData(
       tickets,
       users,
       audit,
+      legalDocVersions,
+      legalConsents,
     },
   };
 }
@@ -782,6 +882,10 @@ export async function persistUserFields(
     payoutSettings: User["payoutSettings"];
     legalAcceptedAt: string;
     legalVersion: string;
+    hostTermsAcceptedAt: string;
+    hostTermsVersion: string;
+    marketingConsent: boolean;
+    marketingConsentUpdatedAt: string;
     lastActive: string;
     isTester: boolean;
   }>,
@@ -798,12 +902,73 @@ export async function persistUserFields(
   if (patch.payoutSettings !== undefined) payload["payout_settings"] = patch.payoutSettings;
   if (patch.legalAcceptedAt !== undefined) payload["legal_accepted_at"] = patch.legalAcceptedAt;
   if (patch.legalVersion !== undefined) payload["legal_version"] = patch.legalVersion;
+  if (patch.hostTermsAcceptedAt !== undefined)
+    payload["host_terms_accepted_at"] = patch.hostTermsAcceptedAt;
+  if (patch.hostTermsVersion !== undefined) payload["host_terms_version"] = patch.hostTermsVersion;
+  if (patch.marketingConsent !== undefined) payload["marketing_consent"] = patch.marketingConsent;
+  if (patch.marketingConsentUpdatedAt !== undefined)
+    payload["marketing_consent_updated_at"] = patch.marketingConsentUpdatedAt;
   if (patch.lastActive !== undefined) payload["last_active_at"] = patch.lastActive;
   if (patch.isTester !== undefined) payload["is_tester"] = patch.isTester;
 
   if (Object.keys(payload).length === 0) return;
   const { error } = await client.from("profiles").update(payload).eq("id", profileId);
-  if (error) throw new Error(error.message);
+  if (error) {
+    // Graceful fallback if migration 0008 columns aren't applied yet
+    if (/column|schema cache/i.test(error.message)) {
+      delete payload["host_terms_accepted_at"];
+      delete payload["host_terms_version"];
+      delete payload["marketing_consent"];
+      delete payload["marketing_consent_updated_at"];
+      if (Object.keys(payload).length === 0) return;
+      const retry = await client.from("profiles").update(payload).eq("id", profileId);
+      if (retry.error) throw new Error(retry.error.message);
+      return;
+    }
+    throw new Error(error.message);
+  }
+}
+
+export async function persistUserLegalConsents(consents: UserLegalConsent[]): Promise<void> {
+  if (!consents.length) return;
+  const client = getClient();
+  const rows = consents.map((c) => ({
+    id: c.id,
+    user_id: c.userId,
+    auth_user_id: c.userUid ?? c.userId,
+    document_slug: c.documentSlug,
+    document_title: c.documentTitle,
+    document_version: c.documentVersion,
+    consent_type: c.consentType,
+    accepted: c.accepted,
+    effective_date: c.effectiveDate || null,
+    accepted_at: c.acceptedAt,
+  }));
+  const { error } = await client.from("user_legal_consents").insert(rows);
+  if (error && !/does not exist|schema cache|relation/i.test(error.message)) {
+    throw new Error(error.message);
+  }
+}
+
+export async function persistLegalDocumentVersion(version: LegalDocumentVersion): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("legal_document_versions").insert({
+    id: version.id,
+    slug: version.slug,
+    title: version.title,
+    version: version.version,
+    effective_date: version.effectiveDate,
+    summary: version.summary,
+    content: version.content,
+    is_mandatory: version.isMandatory,
+    requires_lawyer_review: version.requiresLawyerReview,
+    audience: version.audience,
+    published_by: version.publishedBy,
+    created_at: version.publishedAt,
+  });
+  if (error && !/does not exist|schema cache|relation/i.test(error.message)) {
+    throw new Error(error.message);
+  }
 }
 
 export async function persistFavorites(userId: string, listingId: string, isAdded: boolean): Promise<void> {
@@ -1311,35 +1476,48 @@ export async function persistPlatformSettings(
   actorUid?: string,
 ): Promise<void> {
   const client = getClient();
-  const { error } = await client.from("platform_settings").upsert(
-    {
-      id: "platform",
-      platform_name: settings.platformName,
-      support_email: settings.supportEmail,
-      default_currency: settings.defaultCurrency,
-      commission_pct: settings.commissionPct,
-      provider_fee_pct: settings.providerFeePct ?? 2,
-      category_commissions: settings.categoryCommissions ?? {},
-      premoderation: settings.premoderation,
-      min_photos: settings.minPhotos,
-      max_photos: settings.maxPhotos,
-      min_description: settings.minDescription,
-      moderation_sla_hours: settings.moderationSlaHours,
-      auto_flag_complaints: settings.autoFlagComplaints,
-      notify_new_listing: settings.notifyNewListing,
-      notify_complaint: settings.notifyComplaint,
-      notify_payout: settings.notifyPayout,
-      notify_digest: settings.notifyDigest,
-      show_demo_listings: settings.showDemoListings !== false,
-      test_mode_enabled: settings.testModeEnabled !== false,
-      live_payments_enabled: settings.livePaymentsEnabled === true,
-      disabled_categories: disabledCategories,
-      regions,
-      legal_docs: legalDocs,
+  const baseRow: Record<string, unknown> = {
+    id: "platform",
+    platform_name: settings.platformName,
+    support_email: settings.supportEmail,
+    default_currency: settings.defaultCurrency,
+    commission_pct: settings.commissionPct,
+    provider_fee_pct: settings.providerFeePct ?? 2,
+    category_commissions: settings.categoryCommissions ?? {},
+    premoderation: settings.premoderation,
+    min_photos: settings.minPhotos,
+    max_photos: settings.maxPhotos,
+    min_description: settings.minDescription,
+    moderation_sla_hours: settings.moderationSlaHours,
+    auto_flag_complaints: settings.autoFlagComplaints,
+    notify_new_listing: settings.notifyNewListing,
+    notify_complaint: settings.notifyComplaint,
+    notify_payout: settings.notifyPayout,
+    notify_digest: settings.notifyDigest,
+    show_demo_listings: settings.showDemoListings !== false,
+    test_mode_enabled: settings.testModeEnabled !== false,
+    live_payments_enabled: settings.livePaymentsEnabled === true,
+    operator_requisites: {
+      operatorLegalName: settings.operatorLegalName ?? "",
+      operatorStatus: settings.operatorStatus ?? "",
+      operatorEdrpou: settings.operatorEdrpou ?? "",
+      operatorAddress: settings.operatorAddress ?? "",
+      operatorContactEmail: settings.operatorContactEmail ?? "",
     },
-    { onConflict: "id" },
-  );
-  if (error) throw new Error(error.message);
+    disabled_categories: disabledCategories,
+    regions,
+    legal_docs: legalDocs,
+  };
+  const { error } = await client.from("platform_settings").upsert(baseRow, { onConflict: "id" });
+  if (error) {
+    if (/operator_requisites|schema cache/i.test(error.message)) {
+      delete baseRow["operator_requisites"];
+      const retry = await client.from("platform_settings").upsert(baseRow, { onConflict: "id" });
+      if (retry.error) throw new Error(retry.error.message);
+    } else {
+      throw new Error(error.message);
+    }
+  }
   if (auditEntry) await persistAuditOnly(auditEntry, actorUid);
 }
 

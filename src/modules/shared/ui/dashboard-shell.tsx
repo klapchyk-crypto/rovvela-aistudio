@@ -1,12 +1,26 @@
 import { Link, useHydrated, useLocation, type LinkProps } from "@tanstack/react-router";
-import { ArrowUpRight, Database, Menu, ShieldAlert, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Database, FileText, Menu, ShieldAlert, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
+import { verifyServerAdminAccess } from "@/lib/commercial-client";
+import {
+  fetchAuthProviderAvailability,
+  type AuthProviderAvailability,
+} from "@/lib/supabase";
 import { cn } from "@/lib/utils";
 import { ROLE_LABELS } from "../catalog";
-import { loginWithGoogle, seedDatabase, setRole, useApp, useAuthSession } from "../store";
+import { CURRENT_HOST_LEGAL_VERSION } from "../legal-defaults";
+import {
+  acceptHostLegalAgreement,
+  currentUser,
+  loginWithGoogle,
+  seedDatabase,
+  setRole,
+  useApp,
+  useAuthSession,
+} from "../store";
 import type { Role } from "../types";
 import { DemoTag, Logo } from "./primitives";
 import { EmailVerificationCard } from "./email-verification-card";
@@ -65,7 +79,50 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
   const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [hostAgreed, setHostAgreed] = useState(false);
+  const [providers, setProviders] = useState<AuthProviderAvailability | null>(null);
+  const [serverAdminDenied, setServerAdminDenied] = useState(false);
+  const [serverAdminReason, setServerAdminReason] = useState("");
   useEffect(() => setOpen(false), [pathname]);
+
+  useEffect(() => {
+    if (session.uid || import.meta.env.MODE === "test") return;
+    let active = true;
+    void fetchAuthProviderAvailability().then((res) => {
+      if (active) setProviders(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [session.uid]);
+
+  useEffect(() => {
+    if (
+      role !== "admin" ||
+      !session.uid ||
+      !session.emailVerified ||
+      !session.isAdmin ||
+      import.meta.env.MODE === "test"
+    ) {
+      setServerAdminDenied(false);
+      setServerAdminReason("");
+      return;
+    }
+    let active = true;
+    void verifyServerAdminAccess().then((res) => {
+      if (!active) return;
+      if (res.verifiedByServer && !res.authorized) {
+        setServerAdminDenied(true);
+        setServerAdminReason(res.error ?? "Серверна перевірка прав адміністратора не пройдена.");
+      } else {
+        setServerAdminDenied(false);
+        setServerAdminReason("");
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [role, session.uid, session.emailVerified, session.isAdmin]);
 
   if (!hydrated || !session.authReady) {
     return (
@@ -76,36 +133,38 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
   }
 
   if (!session.uid) {
+    const googleEnabled = providers?.google === true;
     return (
       <div className="grid min-h-screen place-items-center bg-background px-4">
         <div className="w-full max-w-md animate-rise rounded-xl border bg-card p-6 shadow-(--shadow-float)">
           <Logo sub={product} />
           <h1 className="mt-6 text-xl font-semibold">Увійдіть для доступу до {product}</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Авторизуйтеся за електронною поштою або через Google (Supabase Auth), щоб керувати об'єктами, бронюваннями та налаштуваннями.
+            Авторизуйтеся за електронною поштою або доступним OAuth-провайдером (Supabase Auth), щоб керувати об'єктами, бронюваннями та налаштуваннями.
           </p>
           <div className="mt-5 flex flex-col gap-2">
-            <Button
-              disabled={busy}
-              className="w-full"
-              onClick={() => {
-                setBusy(true);
-                void loginWithGoogle()
-                  .then(() => setRole(role))
-                  .catch((err) => toast.error(err instanceof Error ? err.message : "Помилка авторизації"))
-                  .finally(() => setBusy(false));
-              }}
-            >
-              Увійти через Google
+            <Button asChild className="w-full">
+              <Link to="/login">Перейти до входу</Link>
             </Button>
-            <div className="flex gap-2">
-              <Button variant="outline" asChild className="flex-1">
-                <Link to="/login">Вхід за email</Link>
+            {googleEnabled && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                className="w-full"
+                onClick={() => {
+                  setBusy(true);
+                  void loginWithGoogle()
+                    .then(() => setRole(role))
+                    .catch((err) => toast.error(err instanceof Error ? err.message : "Помилка авторизації"))
+                    .finally(() => setBusy(false));
+                }}
+              >
+                Увійти через Google
               </Button>
-              <Button variant="outline" asChild>
-                <Link to="/">До карти</Link>
-              </Button>
-            </div>
+            )}
+            <Button variant="outline" asChild className="w-full">
+              <Link to="/">До карти</Link>
+            </Button>
           </div>
         </div>
       </div>
@@ -125,7 +184,7 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
     );
   }
 
-  if (role === "admin" && !session.isAdmin) {
+  if (role === "admin" && (!session.isAdmin || serverAdminDenied)) {
     return (
       <div className="grid min-h-screen place-items-center bg-background px-4">
         <div className="w-full max-w-md animate-rise rounded-xl border bg-card p-6 shadow-(--shadow-float)">
@@ -135,7 +194,8 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
             <h1 className="text-xl font-semibold">Доступ обмежено</h1>
           </div>
           <p className="mt-2 text-sm text-muted-foreground">
-            Панель ROVVELA CONTROL доступна лише обліковому запису адміністратора ({session.email}).
+            {serverAdminReason ||
+              `Панель ROVVELA CONTROL доступна лише обліковому запису адміністратора (${session.email}).`}
           </p>
           <div className="mt-5 flex gap-2">
             <Button asChild className="flex-1">
@@ -143,6 +203,84 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
             </Button>
             <Button variant="outline" asChild>
               <Link to="/host">До кабінету власника</Link>
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const me = currentUser(app);
+  const needsHostAgreement =
+    role === "host" &&
+    import.meta.env.MODE !== "test" &&
+    !session.isAdmin &&
+    me &&
+    !me.hostTermsAcceptedAt &&
+    !app.listings.some((l) => l.hostUid === (me.uid ?? me.id) || l.hostId === me.id);
+
+  if (needsHostAgreement) {
+    return (
+      <div className="grid min-h-screen place-items-center bg-background px-4">
+        <div className="w-full max-w-lg animate-rise rounded-xl border bg-card p-6 shadow-(--shadow-float)">
+          <Logo sub={product} />
+          <h1 className="mt-6 text-xl font-semibold">Угода власника об'єкта ROVVELA</h1>
+          <p className="mt-2 text-sm text-muted-foreground">
+            Перед початком розміщення об'єктів та приймання бронювань ознайомтеся з правилами для власників, комісією платформи та порядком виплат.
+          </p>
+          <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border bg-muted/40 p-3 text-xs leading-relaxed text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={hostAgreed}
+              onChange={(e) => setHostAgreed(e.target.checked)}
+              className="mt-0.5 size-4 rounded border-input accent-primary"
+            />
+            <span>
+              Я приймаю{" "}
+              <Link
+                to="/legal/$slug"
+                params={{ slug: "host-terms" }}
+                className="font-medium text-foreground underline"
+              >
+                Угоду для власників об'єктів
+              </Link>
+              ,{" "}
+              <Link
+                to="/legal/$slug"
+                params={{ slug: "listing-rules" }}
+                className="font-medium text-foreground underline"
+              >
+                Правила розміщення об'єктів
+              </Link>{" "}
+              та{" "}
+              <Link
+                to="/legal/$slug"
+                params={{ slug: "commission-rules" }}
+                className="font-medium text-foreground underline"
+              >
+                Умови комісії та виплат
+              </Link>{" "}
+              ROVVELA (версія {CURRENT_HOST_LEGAL_VERSION}).
+            </span>
+          </label>
+          <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+            <Button
+              disabled={!hostAgreed}
+              className="flex-1"
+              onClick={() => {
+                try {
+                  acceptHostLegalAgreement(CURRENT_HOST_LEGAL_VERSION);
+                  setRole("host");
+                  toast.success("Угоду власника прийнято");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Не вдалося зберегти згоду");
+                }
+              }}
+            >
+              Прийняти та відкрити кабінет власника
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/">До карти</Link>
             </Button>
           </div>
         </div>
@@ -181,7 +319,15 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
       <div className="no-scrollbar flex-1 overflow-y-auto px-2 py-3">
         <NavList nav={nav} home={home} pathname={pathname} {...(onNavigate ? { onNavigate } : {})} />
       </div>
-      <div className="shrink-0 border-t border-ink-foreground/10 p-3">
+      <div className="shrink-0 space-y-1 border-t border-ink-foreground/10 p-3">
+        <Link
+          to="/legal"
+          {...(onNavigate ? { onClick: onNavigate } : {})}
+          className="flex h-9 items-center gap-2 rounded-md px-3 text-sm text-ink-muted transition-colors hover:bg-ink-foreground/5 hover:text-ink-foreground"
+        >
+          <FileText className="size-4" />
+          Юридичні документи
+        </Link>
         <Link to="/" className="flex h-9 items-center gap-2 rounded-md px-3 text-sm text-ink-muted transition-colors hover:bg-ink-foreground/5 hover:text-ink-foreground">
           <ArrowUpRight className="size-4" />
           Відкрити ROVVELA TRAVEL

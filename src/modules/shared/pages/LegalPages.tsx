@@ -1,21 +1,47 @@
 import { Link, useParams } from "@tanstack/react-router";
-import { AlertTriangle, ArrowLeft, CheckCircle2, FileText, Scale, ShieldCheck } from "lucide-react";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ClipboardCheck,
+  FileText,
+  History,
+  Scale,
+  ShieldCheck,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { TravelShell } from "@/modules/travel/TravelShell";
 import { fmtDateTime } from "../format";
-import { getLegalDocList, LEGAL_REVIEW_DISCLAIMER } from "../legal-defaults";
+import {
+  getLegalDocList,
+  interpolateOperatorRequisites,
+  LEGAL_REVIEW_DISCLAIMER,
+} from "../legal-defaults";
 import { updateLegalDocument, useApp } from "../store";
-import type { LegalDocSlug, LegalDocument } from "../types";
-import { Field, inputClass, PageHeader, Panel } from "../ui/primitives";
+import type { LegalConsentType, LegalDocSlug, LegalDocument } from "../types";
+import { Empty, Field, inputClass, PageHeader, Panel } from "../ui/primitives";
 
 const CATEGORY_TITLES: Record<LegalDocument["category"], string> = {
-  general: "Загальні умови платформи",
-  privacy: "Конфіденційність, персональні дані та GDPR",
-  bookings: "Бронювання, скасування та повернення",
-  finance: "Комісія та вирішення спорів",
+  general: "Загальні умови платформи та правила спільноти",
+  privacy: "Конфіденційність, персональні дані, Cookies та GDPR",
+  bookings: "Бронювання, скасування та повернення коштів",
+  finance: "Комісія, угода власника, спори та відповідальність",
+};
+
+const AUDIENCE_LABELS: Record<NonNullable<LegalDocument["audience"]>, string> = {
+  all: "Усі користувачі",
+  traveler: "Мандрівники",
+  host: "Власники об'єктів",
+};
+
+const CONSENT_TYPE_LABELS: Record<LegalConsentType, string> = {
+  mandatory_registration: "Реєстрація (обов'язкова)",
+  mandatory_host: "Угода власника (обов'язкова)",
+  mandatory_update: "Оновлення умов (обов'язкова)",
+  optional_marketing: "Маркетинг (опціональна)",
 };
 
 export function LegalIndexPage() {
@@ -28,13 +54,13 @@ export function LegalIndexPage() {
       <div className="space-y-6">
         <PageHeader
           title="Юридичні документи ROVVELA"
-          description="Повний пакет правил і політик платформи для України з урахуванням стандартів ЄС (GDPR)."
+          description={`Повний пакет із ${docs.length} правил і політик платформи для України (українська мова · GDPR-сумісна структура, готова до локалізації).`}
         />
 
-        <div className="rounded-xl border border-amber-300/70 bg-amber-50/90 dark:bg-amber-950/30 p-4 text-sm text-amber-950 dark:text-amber-100 flex items-start gap-3">
-          <AlertTriangle className="size-5 shrink-0 mt-0.5 text-amber-600" />
+        <div className="flex items-start gap-3 rounded-xl border border-amber-300/70 bg-amber-50/90 p-4 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+          <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
           <div>
-            <p className="font-semibold">Статус документів: Базові шаблони (потребують перевірки юристом)</p>
+            <p className="font-semibold">Статус документів: Базові юридичні шаблони (потребують перевірки юристом)</p>
             <p className="mt-1 text-xs leading-relaxed">{LEGAL_REVIEW_DISCLAIMER}</p>
           </div>
         </div>
@@ -44,7 +70,7 @@ export function LegalIndexPage() {
             const items = docs.filter((d) => d.category === cat);
             return (
               <section key={cat} className="space-y-3">
-                <h2 className="text-base font-semibold flex items-center gap-2">
+                <h2 className="flex items-center gap-2 text-base font-semibold">
                   <Scale className="size-4 text-primary" /> {CATEGORY_TITLES[cat]}
                 </h2>
                 <div className="grid gap-3 sm:grid-cols-2">
@@ -56,20 +82,24 @@ export function LegalIndexPage() {
                       className="group rounded-xl border bg-card p-4 transition-colors hover:border-primary/40 hover:bg-accent/40"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <h3 className="font-medium group-hover:text-primary flex items-center gap-2">
+                        <h3 className="flex items-center gap-2 font-medium group-hover:text-primary">
                           <FileText className="size-4 shrink-0 text-muted-foreground" />
                           {docItem.title}
                         </h3>
-                        <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[11px] font-mono">
+                        <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 font-mono text-[11px]">
                           v{docItem.version}
                         </span>
                       </div>
-                      <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
+                      <p className="mt-2 text-xs leading-relaxed text-muted-foreground">
                         {docItem.summary}
                       </p>
-                      <p className="mt-2 text-[11px] text-muted-foreground">
-                        Оновлено: {fmtDateTime(docItem.updatedAt)}
-                      </p>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
+                        <span>
+                          Оновлено: {fmtDateTime(docItem.updatedAt)}
+                          {docItem.effectiveDate ? ` · Чинний з ${docItem.effectiveDate}` : ""}
+                        </span>
+                        <span>{AUDIENCE_LABELS[docItem.audience ?? "all"]}</span>
+                      </div>
                     </Link>
                   ))}
                 </div>
@@ -87,6 +117,9 @@ export function LegalDocPage() {
   const app = useApp();
   const docs = getLegalDocList(app.legalDocs);
   const current = docs.find((d) => d.slug === slug) ?? docs[0];
+  const renderedContent = current
+    ? interpolateOperatorRequisites(current.content, app.settings)
+    : "";
 
   return (
     <TravelShell wide>
@@ -98,10 +131,10 @@ export function LegalDocPage() {
           <ArrowLeft className="size-4" /> Усі юридичні документи ({docs.length})
         </Link>
 
-        <div className="grid gap-6 lg:grid-cols-[16rem_minmax(0,1fr)]">
+        <div className="grid gap-6 lg:grid-cols-[17rem_minmax(0,1fr)]">
           <aside className="space-y-1">
             <p className="px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Документи платформи
+              Документи платформи ({docs.length})
             </p>
             {docs.map((item) => (
               <Link
@@ -120,11 +153,24 @@ export function LegalDocPage() {
           </aside>
 
           {current && (
-            <Card className="p-6 sm:p-8 space-y-5">
+            <Card className="space-y-5 p-6 sm:p-8">
               <div className="flex flex-wrap items-start justify-between gap-3 border-b pb-4">
                 <div>
                   <h1 className="text-2xl font-semibold">{current.title}</h1>
                   <p className="mt-1 text-sm text-muted-foreground">{current.summary}</p>
+                  <div className="mt-2 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+                    <span className="rounded bg-secondary px-2 py-0.5">
+                      Мова: Українська (UK)
+                    </span>
+                    <span className="rounded bg-secondary px-2 py-0.5">
+                      Аудиторія: {AUDIENCE_LABELS[current.audience ?? "all"]}
+                    </span>
+                    {current.effectiveDate && (
+                      <span className="rounded bg-secondary px-2 py-0.5">
+                        Дата набуття чинності: {current.effectiveDate}
+                      </span>
+                    )}
+                  </div>
                 </div>
                 <div className="text-right text-xs text-muted-foreground">
                   <p className="font-mono font-medium text-foreground">Версія {current.version}</p>
@@ -133,19 +179,19 @@ export function LegalDocPage() {
               </div>
 
               {current.requiresLawyerReview ? (
-                <div className="rounded-lg border border-amber-300/70 bg-amber-50/90 dark:bg-amber-950/30 p-3.5 text-xs text-amber-950 dark:text-amber-100 flex items-start gap-2.5">
-                  <AlertTriangle className="size-4 shrink-0 mt-0.5 text-amber-600" />
+                <div className="flex items-start gap-2.5 rounded-lg border border-amber-300/70 bg-amber-50/90 p-3.5 text-xs text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
                   <span>{LEGAL_REVIEW_DISCLAIMER}</span>
                 </div>
               ) : (
-                <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-800 dark:text-emerald-200">
                   <ShieldCheck className="size-4 shrink-0" />
                   <span>Документ затверджено адміністрацією ({current.updatedBy}).</span>
                 </div>
               )}
 
               <div className="whitespace-pre-line text-sm leading-7 text-foreground/90">
-                {current.content}
+                {renderedContent}
               </div>
             </Card>
           )}
@@ -155,18 +201,26 @@ export function LegalDocPage() {
   );
 }
 
+type ControlLegalTab = "editor" | "history" | "consents";
+
 export function ControlLegalPage() {
   const app = useApp();
   const docs = getLegalDocList(app.legalDocs);
+  const [tab, setTab] = useState<ControlLegalTab>("editor");
   const [selectedSlug, setSelectedSlug] = useState<LegalDocSlug>(docs[0]?.slug ?? "terms");
   const selected = docs.find((d) => d.slug === selectedSlug) ?? docs[0];
 
   const [title, setTitle] = useState(selected?.title ?? "");
   const [summary, setSummary] = useState(selected?.summary ?? "");
-  const [version, setVersion] = useState(selected?.version ?? "1.0-draft");
+  const [version, setVersion] = useState(selected?.version ?? "2.0-draft");
+  const [effectiveDate, setEffectiveDate] = useState(
+    selected?.effectiveDate ?? new Date().toISOString().slice(0, 10),
+  );
+  const [isMandatory, setIsMandatory] = useState(selected?.isMandatory !== false);
   const [requiresLawyerReview, setRequiresLawyerReview] = useState(
     selected?.requiresLawyerReview ?? true,
   );
+  const [notifyUsersOnUpdate, setNotifyUsersOnUpdate] = useState(false);
   const [content, setContent] = useState(selected?.content ?? "");
 
   useEffect(() => {
@@ -174,133 +228,272 @@ export function ControlLegalPage() {
     setTitle(selected.title);
     setSummary(selected.summary);
     setVersion(selected.version);
+    setEffectiveDate(selected.effectiveDate ?? new Date().toISOString().slice(0, 10));
+    setIsMandatory(selected.isMandatory !== false);
     setRequiresLawyerReview(selected.requiresLawyerReview);
+    setNotifyUsersOnUpdate(false);
     setContent(selected.content);
-  }, [selected?.slug, selected?.updatedAt]);
+  }, [selected]);
+
+  const versions = app.legalDocVersions ?? [];
+  const consents = app.legalConsents ?? [];
 
   return (
     <>
       <PageHeader
-        title="Юридичні документи"
-        description="Редагуйте 10 обов'язкових правил і політик ROVVELA. Зміни зберігаються у Supabase PostgreSQL та фіксуються в журналі дій."
+        title="Юридичні документи та згоди"
+        description={`Управління ${docs.length} документами ROVVELA, історією редакцій і журналом прийнятих користувачами згод.`}
         actions={
-          <Button variant="outline" asChild>
-            <Link to="/legal">Публічна сторінка</Link>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" asChild>
+              <Link to="/control/settings">Реквізити оператора</Link>
+            </Button>
+            <Button variant="outline" asChild>
+              <Link to="/legal">Публічна сторінка</Link>
+            </Button>
+          </div>
         }
       />
 
-      <div className="grid gap-5 lg:grid-cols-[16rem_minmax(0,1fr)]">
-        <Panel title={`Документи (${docs.length})`}>
-          <div className="space-y-1">
-            {docs.map((d) => (
-              <button
-                key={d.slug}
-                type="button"
-                onClick={() => setSelectedSlug(d.slug)}
-                className={`w-full rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                  d.slug === selectedSlug
-                    ? "bg-primary/10 font-semibold text-primary"
-                    : "hover:bg-muted text-muted-foreground"
-                }`}
-              >
-                <p className="truncate">{d.title}</p>
-                <p className="mt-0.5 font-mono text-[10px] opacity-75">
-                  v{d.version} · {d.requiresLawyerReview ? "Шаблон" : "Затверджено"}
-                </p>
-              </button>
-            ))}
-          </div>
-        </Panel>
-
-        {selected && (
-          <Panel
-            title={selected.title}
-            action={
-              <Link
-                to="/legal/$slug"
-                params={{ slug: selected.slug }}
-                className="text-xs text-primary underline"
-              >
-                Відкрити як користувач
-              </Link>
-            }
-          >
-            <form
-              className="space-y-4"
-              onSubmit={(e) => {
-                e.preventDefault();
-                try {
-                  updateLegalDocument(selected.slug, {
-                    title,
-                    summary,
-                    version,
-                    requiresLawyerReview,
-                    content,
-                  });
-                  toast.success(`Документ «${title}» (v${version}) збережено у Supabase`);
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : "Не вдалося зберегти документ");
-                }
-              }}
-            >
-              <div className="grid gap-3 sm:grid-cols-[1fr_10rem]">
-                <Field label="Назва документа">
-                  <input
-                    required
-                    className={inputClass}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                  />
-                </Field>
-                <Field label="Версія">
-                  <input
-                    required
-                    className={inputClass}
-                    value={version}
-                    onChange={(e) => setVersion(e.target.value)}
-                    placeholder="1.1"
-                  />
-                </Field>
-              </div>
-              <Field label="Короткий опис">
-                <input
-                  required
-                  className={inputClass}
-                  value={summary}
-                  onChange={(e) => setSummary(e.target.value)}
-                />
-              </Field>
-              <Field label="Текст документа">
-                <textarea
-                  required
-                  rows={14}
-                  className={`${inputClass} h-auto py-3 font-sans leading-relaxed`}
-                  value={content}
-                  onChange={(e) => setContent(e.target.value)}
-                />
-              </Field>
-              <label className="flex items-center gap-2 text-sm cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={requiresLawyerReview}
-                  onChange={(e) => setRequiresLawyerReview(e.target.checked)}
-                  className="size-4 accent-primary"
-                />
-                <span>Показувати попередження «Потребує фінальної перевірки юристом»</span>
-              </label>
-              <div className="flex items-center justify-between gap-2 pt-2">
-                <p className="text-xs text-muted-foreground">
-                  Останнє оновлення: {fmtDateTime(selected.updatedAt)} ({selected.updatedBy})
-                </p>
-                <Button type="submit">
-                  <CheckCircle2 className="size-4" /> Зберегти документ
-                </Button>
-              </div>
-            </form>
-          </Panel>
-        )}
+      <div className="mb-5 flex flex-wrap gap-2">
+        <Button
+          size="sm"
+          variant={tab === "editor" ? "default" : "outline"}
+          onClick={() => setTab("editor")}
+        >
+          <FileText className="size-4" /> Редактор ({docs.length})
+        </Button>
+        <Button
+          size="sm"
+          variant={tab === "history" ? "default" : "outline"}
+          onClick={() => setTab("history")}
+        >
+          <History className="size-4" /> Історія редакцій ({versions.length})
+        </Button>
+        <Button
+          size="sm"
+          variant={tab === "consents" ? "default" : "outline"}
+          onClick={() => setTab("consents")}
+        >
+          <ClipboardCheck className="size-4" /> Згоди користувачів ({consents.length})
+        </Button>
       </div>
+
+      {tab === "editor" && (
+        <div className="grid gap-5 lg:grid-cols-[17rem_minmax(0,1fr)]">
+          <Panel title={`Документи (${docs.length})`}>
+            <div className="space-y-1">
+              {docs.map((d) => (
+                <button
+                  key={d.slug}
+                  type="button"
+                  onClick={() => setSelectedSlug(d.slug)}
+                  className={`w-full rounded-lg px-3 py-2 text-left text-xs transition-colors ${
+                    d.slug === selectedSlug
+                      ? "bg-primary/10 font-semibold text-primary"
+                      : "text-muted-foreground hover:bg-muted"
+                  }`}
+                >
+                  <p className="truncate">{d.title}</p>
+                  <p className="mt-0.5 font-mono text-[10px] opacity-75">
+                    v{d.version} · {d.requiresLawyerReview ? "Шаблон" : "Затверджено"}
+                  </p>
+                </button>
+              ))}
+            </div>
+          </Panel>
+
+          {selected && (
+            <Panel
+              title={selected.title}
+              action={
+                <Link
+                  to="/legal/$slug"
+                  params={{ slug: selected.slug }}
+                  className="text-xs text-primary underline"
+                >
+                  Відкрити як користувач
+                </Link>
+              }
+            >
+              <form
+                className="space-y-4"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  try {
+                    updateLegalDocument(selected.slug, {
+                      title,
+                      summary,
+                      version,
+                      effectiveDate,
+                      isMandatory,
+                      requiresLawyerReview,
+                      notifyUsersOnUpdate,
+                      content,
+                    });
+                    setNotifyUsersOnUpdate(false);
+                    toast.success(`Документ «${title}» (v${version}) збережено та зафіксовано в історії`);
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : "Не вдалося зберегти документ");
+                  }
+                }}
+              >
+                <div className="grid gap-3 sm:grid-cols-[1fr_9rem_10rem]">
+                  <Field label="Назва документа">
+                    <input
+                      required
+                      className={inputClass}
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                    />
+                  </Field>
+                  <Field label="Версія">
+                    <input
+                      required
+                      className={inputClass}
+                      value={version}
+                      onChange={(e) => setVersion(e.target.value)}
+                      placeholder="2.1"
+                    />
+                  </Field>
+                  <Field label="Дата чинності">
+                    <input
+                      type="date"
+                      required
+                      className={inputClass}
+                      value={effectiveDate}
+                      onChange={(e) => setEffectiveDate(e.target.value)}
+                    />
+                  </Field>
+                </div>
+                <Field label="Короткий опис">
+                  <input
+                    required
+                    className={inputClass}
+                    value={summary}
+                    onChange={(e) => setSummary(e.target.value)}
+                  />
+                </Field>
+                <Field label="Текст документа (підтримуються автопідстановки реквізитів оператора з Налаштувань)">
+                  <textarea
+                    required
+                    rows={14}
+                    className={`${inputClass} h-auto py-3 font-sans leading-relaxed`}
+                    value={content}
+                    onChange={(e) => setContent(e.target.value)}
+                  />
+                </Field>
+                <div className="space-y-2">
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={isMandatory}
+                      onChange={(e) => setIsMandatory(e.target.checked)}
+                      className="size-4 accent-primary"
+                    />
+                    <span>Обов'язковий документ платформи</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={requiresLawyerReview}
+                      onChange={(e) => setRequiresLawyerReview(e.target.checked)}
+                      className="size-4 accent-primary"
+                    />
+                    <span>Показувати попередження «Потребує фінальної перевірки юристом»</span>
+                  </label>
+                  <label className="flex cursor-pointer items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={notifyUsersOnUpdate}
+                      onChange={(e) => setNotifyUsersOnUpdate(e.target.checked)}
+                      className="size-4 accent-primary"
+                    />
+                    <span>Надіслати сповіщення активним користувачам про оновлення цієї редакції</span>
+                  </label>
+                </div>
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                  <p className="text-xs text-muted-foreground">
+                    Останнє оновлення: {fmtDateTime(selected.updatedAt)} ({selected.updatedBy})
+                  </p>
+                  <Button type="submit">
+                    <CheckCircle2 className="size-4" /> Зберегти нову редакцію
+                  </Button>
+                </div>
+              </form>
+            </Panel>
+          )}
+        </div>
+      )}
+
+      {tab === "history" && (
+        <Panel title={`Історія опублікованих редакцій (${versions.length})`}>
+          {versions.length === 0 ? (
+            <Empty
+              title="Історія редакцій порожня"
+              text="Після збереження будь-якого документа в редакторі тут автоматично з'явиться незмінний знімок версії."
+            />
+          ) : (
+            <div className="divide-y text-sm">
+              {versions.map((v) => (
+                <div key={v.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                  <div>
+                    <p className="font-medium">
+                      {v.title}{" "}
+                      <span className="ml-1 rounded bg-secondary px-1.5 py-0.5 font-mono text-xs">
+                        v{v.version}
+                      </span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Чинний з {v.effectiveDate} · Опублікував(ла): {v.publishedBy} ·{" "}
+                      {v.requiresLawyerReview ? "Базовий шаблон" : "Затверджено"}
+                    </p>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {fmtDateTime(v.publishedAt)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      )}
+
+      {tab === "consents" && (
+        <Panel title={`Журнал згод користувачів (${consents.length})`}>
+          {consents.length === 0 ? (
+            <Empty
+              title="Записів згод ще немає"
+              text="Згоди фіксуються автоматично під час реєстрації, прийняття угоди власника та зміни маркетингових налаштувань."
+            />
+          ) : (
+            <div className="divide-y text-sm">
+              {consents.map((c) => (
+                <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                  <div>
+                    <p className="font-medium">
+                      {c.userName || c.userEmail || c.userId}{" "}
+                      <span className="text-xs font-normal text-muted-foreground">
+                        ({c.userEmail || c.userId})
+                      </span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {c.documentTitle} · v{c.documentVersion} ·{" "}
+                      {CONSENT_TYPE_LABELS[c.consentType]} ·{" "}
+                      <span className={c.accepted ? "text-emerald-600" : "text-muted-foreground"}>
+                        {c.accepted ? "Прийнято" : "Відкликано / Ні"}
+                      </span>
+                    </p>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {fmtDateTime(c.acceptedAt)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      )}
     </>
   );
 }
