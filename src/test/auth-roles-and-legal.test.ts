@@ -318,6 +318,7 @@ describe("ROVVELA — Legal Documents, Google Auth, Redirects & Three Roles", ()
   it("5. Routes admins directly to /control without role-picker and supports both /control and /admin", () => {
     const adminRouteSrc = readFileSync(path.join(ROOT, "src/routes/admin.tsx"), "utf8");
     expect(adminRouteSrc).toContain('to: "/control"');
+    expect(adminRouteSrc).toContain("session.syncing && !session.accountRole");
 
     const accountPagesSrc = readFileSync(
       path.join(ROOT, "src/modules/travel/pages/AccountPages.tsx"),
@@ -332,6 +333,8 @@ describe("ROVVELA — Legal Documents, Google Auth, Redirects & Three Roles", ()
     );
     expect(dashboardShellSrc).toContain("canAutoEnterWorkspace");
     expect(dashboardShellSrc).toContain("Панель ROVVELA CONTROL");
+    expect(dashboardShellSrc).toContain("Кабінет власника (HOST)");
+    expect(dashboardShellSrc).toContain("session.syncing && !session.accountRole");
   });
 
   it("6. Never uses localhost:3000 in production email confirmation or OAuth redirects and handles /auth/callback", () => {

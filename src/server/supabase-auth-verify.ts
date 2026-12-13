@@ -1,5 +1,8 @@
 import { getPgAdmin } from "./pg-admin";
-import { getSupabaseAdmin, getSupabaseServerUrl } from "./supabase-admin";
+import {
+  getPublicSupabaseRuntimeConfig,
+  getSupabaseAdmin,
+} from "./supabase-admin";
 
 export interface VerifiedCaller {
   uid: string;
@@ -25,7 +28,98 @@ function extractBearerToken(request: Request): string {
   return match?.[1]?.trim() ?? "";
 }
 
-async function resolveProfileRole(uid: string): Promise<{
+interface RawProfileRow {
+  id?: string | null;
+  auth_user_id?: string | null;
+  role?: string | null;
+  status?: string | null;
+  is_tester?: boolean | null;
+  can_host?: boolean | null;
+}
+
+/**
+ * Deterministically picks the authoritative profile row when matching by auth_user_id or id:
+ * prioritizes active admin rows first, then exact auth_user_id match, then id match.
+ */
+function pickBestProfileRow(rows: RawProfileRow[], uid: string): RawProfileRow | null {
+  if (!rows.length) return null;
+  const sorted = [...rows].sort((a, b) => {
+    const aAdmin = a.role === "admin" && a.status !== "blocked" ? 0 : 1;
+    const bAdmin = b.role === "admin" && b.status !== "blocked" ? 0 : 1;
+    if (aAdmin !== bAdmin) return aAdmin - bAdmin;
+    const aUid = a.auth_user_id === uid ? 0 : 1;
+    const bUid = b.auth_user_id === uid ? 0 : 1;
+    if (aUid !== bUid) return aUid - bUid;
+    const aId = a.id === uid ? 0 : 1;
+    const bId = b.id === uid ? 0 : 1;
+    return aId - bId;
+  });
+  return sorted[0] ?? null;
+}
+
+function normalizeResolvedProfile(row: RawProfileRow | null): {
+  role: "traveler" | "host" | "admin";
+  status: string;
+  isTester: boolean;
+  canHost: boolean;
+} {
+  const rawRole = typeof row?.role === "string" ? row.role : "traveler";
+  const role: "traveler" | "host" | "admin" =
+    rawRole === "admin" || rawRole === "host" ? rawRole : "traveler";
+  const status = typeof row?.status === "string" ? row.status : "active";
+  const isTester = Boolean(row?.is_tester);
+  const canHost = Boolean(row?.can_host) || role === "host" || role === "admin";
+  return { role, status, isTester, canHost };
+}
+
+async function resolveProfileViaRestWithUserJwt(
+  uid: string,
+  accessToken: string,
+): Promise<RawProfileRow | null> {
+  const { supabaseUrl, supabasePublishableKey } = getPublicSupabaseRuntimeConfig();
+  if (!supabaseUrl || !supabasePublishableKey || !accessToken) {
+    return null;
+  }
+
+  const base = supabaseUrl.replace(/\/+$/, "");
+  const safeUid = encodeURIComponent(uid);
+  const filter = `(auth_user_id.eq.${safeUid},id.eq.${safeUid})`;
+  const headers = {
+    apikey: supabasePublishableKey,
+    authorization: `Bearer ${accessToken}`,
+    accept: "application/json",
+  };
+
+  try {
+    let resp = await fetch(
+      `${base}/rest/v1/profiles?select=id,auth_user_id,role,status,is_tester,can_host&or=${filter}&limit=5`,
+      { headers, cache: "no-store" },
+    );
+
+    // Graceful fallback if migration 0010 (can_host column) has not yet been applied
+    if (!resp.ok && resp.status === 400) {
+      resp = await fetch(
+        `${base}/rest/v1/profiles?select=id,auth_user_id,role,status,is_tester&or=${filter}&limit=5`,
+        { headers, cache: "no-store" },
+      );
+    }
+
+    if (!resp.ok) {
+      return null;
+    }
+
+    const payload = (await resp.json()) as unknown;
+    const rows = Array.isArray(payload) ? (payload as RawProfileRow[]) : [];
+    return pickBestProfileRow(rows, uid);
+  } catch {
+    return null;
+  }
+}
+
+async function resolveProfileRole(
+  uid: string,
+  accessToken: string,
+): Promise<{
   role: "traveler" | "host" | "admin";
   status: string;
   isTester: boolean;
@@ -35,62 +129,53 @@ async function resolveProfileRole(uid: string): Promise<{
   if (admin) {
     const initial = await admin
       .from("profiles")
-      .select("role, status, is_tester, can_host")
+      .select("id, auth_user_id, role, status, is_tester, can_host")
       .or(`auth_user_id.eq.${uid},id.eq.${uid}`)
-      .limit(1)
-      .maybeSingle();
+      .limit(5);
 
-    let data = initial.data;
+    let rows = (initial.data ?? []) as RawProfileRow[];
 
     // Graceful fallback if migration 0010 (can_host column) has not yet been applied
     if (initial.error && /column|schema cache/i.test(initial.error.message)) {
       const retry = await admin
         .from("profiles")
-        .select("role, status, is_tester")
+        .select("id, auth_user_id, role, status, is_tester")
         .or(`auth_user_id.eq.${uid},id.eq.${uid}`)
-        .limit(1)
-        .maybeSingle();
-      data = retry.data as typeof data;
+        .limit(5);
+      rows = (retry.data ?? []) as RawProfileRow[];
     }
 
-    const rawRole = typeof data?.role === "string" ? data.role : "traveler";
-    const role: "traveler" | "host" | "admin" =
-      rawRole === "admin" || rawRole === "host" ? rawRole : "traveler";
-    const status = typeof data?.status === "string" ? data.status : "active";
-    const isTester = Boolean(data?.is_tester);
-    const canHost =
-      Boolean((data as Record<string, unknown> | null)?.["can_host"]) ||
-      role === "host" ||
-      role === "admin";
-    return { role, status, isTester, canHost };
+    const picked = pickBestProfileRow(rows, uid);
+    if (picked) {
+      return normalizeResolvedProfile(picked);
+    }
   }
 
   const sql = getPgAdmin();
   if (sql) {
     try {
-      const rows = await sql<
-        Array<{ role: string | null; status: string | null; is_tester: boolean | null }>
-      >`
-        select role, status, is_tester
+      const rows = await sql<RawProfileRow[]>`
+        select id, auth_user_id::text as auth_user_id, role, status, is_tester
         from public.profiles
-        where auth_user_id = ${uid}::uuid or id = ${uid}::uuid
-        limit 1
+        where auth_user_id = ${uid}::uuid or id = ${uid}::text
+        limit 5
       `;
-      const row = rows[0];
-      if (row) {
-        const rawRole = row.role ?? "traveler";
-        const role: "traveler" | "host" | "admin" =
-          rawRole === "admin" || rawRole === "host" ? rawRole : "traveler";
-        return {
-          role,
-          status: row.status ?? "active",
-          isTester: Boolean(row.is_tester),
-          canHost: role === "host" || role === "admin",
-        };
+      const picked = pickBestProfileRow(rows, uid);
+      if (picked) {
+        return normalizeResolvedProfile(picked);
       }
     } catch {
-      // Fall back to least-privilege traveler if lookup fails
+      // Fall through to RLS-verified PostgREST lookup
     }
+  }
+
+  // Fallback when SUPABASE_SERVICE_ROLE_KEY and DATABASE_URL are not set on the server
+  // (e.g. Netlify with VITE_SUPABASE_URL + VITE_SUPABASE_PUBLISHABLE_KEY):
+  // The caller's JWT has ALREADY been verified by Supabase Auth (/auth/v1/user),
+  // and PostgREST enforces PostgreSQL RLS (profiles_select_own_or_admin).
+  const restRow = await resolveProfileViaRestWithUserJwt(uid, accessToken);
+  if (restRow) {
+    return normalizeResolvedProfile(restRow);
   }
 
   return { role: "traveler", status: "active", isTester: false, canHost: false };
@@ -121,13 +206,9 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
     email = data.user.email ?? "";
     emailVerified = Boolean(data.user.email_confirmed_at || data.user.confirmed_at);
   } else {
-    // Fallback verification via Supabase Auth REST /auth/v1/user if publishable key is present
-    const url = getSupabaseServerUrl();
-    const apiKey =
-      process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
-      process.env["VITE_SUPABASE_ANON_KEY"]?.trim() ||
-      process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
-      "";
+    // Verify JWT directly via Supabase Auth REST /auth/v1/user using publishable key
+    const { supabaseUrl: url, supabasePublishableKey: apiKey } =
+      getPublicSupabaseRuntimeConfig();
     if (!url || !apiKey) {
       return null;
     }
@@ -137,6 +218,7 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
           apikey: apiKey,
           authorization: `Bearer ${token}`,
         },
+        cache: "no-store",
       });
       if (!resp.ok) {
         return null;
@@ -158,7 +240,7 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
     }
   }
 
-  const profile = await resolveProfileRole(uid);
+  const profile = await resolveProfileRole(uid, token);
   if (profile.status === "blocked") {
     return null;
   }

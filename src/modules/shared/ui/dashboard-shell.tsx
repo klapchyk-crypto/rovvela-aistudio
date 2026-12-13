@@ -1,5 +1,5 @@
 import { Link, useHydrated, useLocation, type LinkProps } from "@tanstack/react-router";
-import { ArrowUpRight, Database, FileText, Menu, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Database, FileText, KeyRound, Menu, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -137,7 +137,7 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
     }
   }, [canAutoEnterWorkspace, app.role, role]);
 
-  if (!hydrated || !session.authReady) {
+  if (!hydrated || !session.authReady || (session.syncing && !session.accountRole)) {
     return (
       <div className="grid min-h-screen place-items-center bg-background">
         <div className="size-8 animate-spin rounded-full border-2 border-border border-t-primary" />
@@ -332,6 +332,19 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
         <NavList nav={nav} home={home} pathname={pathname} {...(onNavigate ? { onNavigate } : {})} />
       </div>
       <div className="shrink-0 space-y-1 border-t border-ink-foreground/10 p-3">
+        {product === "CONTROL" && (session.canHost || session.isAdmin) && (
+          <Link
+            to="/host"
+            onClick={() => {
+              setRole("host");
+              onNavigate?.();
+            }}
+            className="flex h-9 items-center gap-2 rounded-md px-3 text-sm text-ember transition-colors hover:bg-ink-foreground/5 hover:text-ink-foreground"
+          >
+            <KeyRound className="size-4" />
+            Кабінет власника (HOST)
+          </Link>
+        )}
         {product === "HOST" && session.isAdmin && (
           <Link
             to="/control"

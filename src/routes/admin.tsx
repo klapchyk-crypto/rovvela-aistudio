@@ -19,7 +19,7 @@ function AdminEntryPage() {
     }
   }, [hydrated, session.authReady, session.uid, session.emailVerified, session.isAdmin, navigate]);
 
-  if (!hydrated || !session.authReady) {
+  if (!hydrated || !session.authReady || (session.syncing && !session.accountRole)) {
     return (
       <div className="grid min-h-screen place-items-center bg-background">
         <div className="size-8 animate-spin rounded-full border-2 border-border border-t-primary" />

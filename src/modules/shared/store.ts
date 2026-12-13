@@ -133,6 +133,7 @@ let loaded = false;
 let liveUnsub: (() => void) | null = null;
 let syncInitialized = false;
 let activeAuthUser: SupabaseAuthUser | null = null;
+let refreshSeq = 0;
 
 const listeners = new Set<() => void>();
 const authListeners = new Set<() => void>();
@@ -393,17 +394,20 @@ export async function refreshFromSupabase() {
     return;
   }
 
+  const seq = ++refreshSeq;
+  const userSnapshot = activeAuthUser;
   authSession = { ...authSession, syncing: true };
   emitAuth();
   try {
-    if (activeAuthUser) {
-      const loadedData = await loadAuthenticatedUserData(activeAuthUser);
+    if (userSnapshot) {
+      const loadedData = await loadAuthenticatedUserData(userSnapshot);
+      if (seq !== refreshSeq) return;
       bookingLocks = loadedData.bookingLocks;
       emitLocks();
 
       const fallback = getSeed();
       const prevUid = authSession.uid;
-      const isSameSession = Boolean(prevUid && prevUid === activeAuthUser.uid);
+      const isSameSession = Boolean(prevUid && prevUid === userSnapshot.uid);
       const accountRole: Role = loadedData.isAdmin
         ? "admin"
         : loadedData.currentUserRecord.role === "host"
@@ -470,11 +474,11 @@ export async function refreshFromSupabase() {
 
       authSession = {
         authReady: true,
-        uid: activeAuthUser.uid,
-        email: activeAuthUser.email,
-        emailVerified: activeAuthUser.emailVerified,
-        displayName: activeAuthUser.displayName,
-        photoURL: activeAuthUser.photoURL,
+        uid: userSnapshot.uid,
+        email: userSnapshot.email,
+        emailVerified: userSnapshot.emailVerified,
+        displayName: userSnapshot.displayName,
+        photoURL: userSnapshot.photoURL,
         isAdmin: loadedData.isAdmin,
         accountRole,
         canHost,
@@ -487,8 +491,8 @@ export async function refreshFromSupabase() {
 
       liveUnsub?.();
       liveUnsub = null;
-      if (loadedData.dbSeeded && activeAuthUser.emailVerified) {
-        liveUnsub = subscribeLiveUpdates(activeAuthUser.uid, loadedData.isAdmin, () => {
+      if (loadedData.dbSeeded && userSnapshot.emailVerified) {
+        liveUnsub = subscribeLiveUpdates(userSnapshot.uid, loadedData.isAdmin, () => {
           void refreshFromSupabase();
         });
       } else if (loadedData.dbSeeded) {
@@ -498,6 +502,7 @@ export async function refreshFromSupabase() {
       }
     } else {
       const pub = await loadPublicCatalog();
+      if (seq !== refreshSeq) return;
       bookingLocks = pub.bookingLocks;
       emitLocks();
 
@@ -544,6 +549,7 @@ export async function refreshFromSupabase() {
       emitAuth();
     }
   } catch (err) {
+    if (seq !== refreshSeq) return;
     console.error("Failed to sync Supabase:", err);
     authSession = { ...authSession, authReady: true, syncing: false };
     emitAuth();

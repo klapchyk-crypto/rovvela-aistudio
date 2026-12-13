@@ -630,21 +630,32 @@ export async function loadAuthenticatedUserData(
 ): Promise<AuthenticatedLoadResult> {
   const client = getClient();
 
-  // Look up existing profile by auth_user_id first, then fallback by id (never overwrite existing role!)
-  let { data: profileRow } = await client
+  // Look up existing profile by auth_user_id or id without .maybeSingle() (avoids PGRST116 if legacy duplicates exist)
+  const pickBestRow = (rows: Record<string, unknown>[]): Record<string, unknown> | null => {
+    if (!rows.length) return null;
+    const sorted = [...rows].sort((a, b) => {
+      const aAdmin = a["role"] === "admin" && a["status"] !== "blocked" ? 0 : 1;
+      const bAdmin = b["role"] === "admin" && b["status"] !== "blocked" ? 0 : 1;
+      if (aAdmin !== bAdmin) return aAdmin - bAdmin;
+      const aUid = a["auth_user_id"] === authUser.uid ? 0 : 1;
+      const bUid = b["auth_user_id"] === authUser.uid ? 0 : 1;
+      if (aUid !== bUid) return aUid - bUid;
+      const aId = a["id"] === authUser.uid ? 0 : 1;
+      const bId = b["id"] === authUser.uid ? 0 : 1;
+      return aId - bId;
+    });
+    return sorted[0] ?? null;
+  };
+
+  const existingRes = await client
     .from("profiles")
     .select("*")
-    .eq("auth_user_id", authUser.uid)
-    .maybeSingle();
+    .or(`auth_user_id.eq.${authUser.uid},id.eq.${authUser.uid}`)
+    .limit(5);
 
-  if (!profileRow) {
-    const byId = await client
-      .from("profiles")
-      .select("*")
-      .eq("id", authUser.uid)
-      .maybeSingle();
-    profileRow = byId.data;
-  }
+  let profileRow: Record<string, unknown> | null = pickBestRow(
+    (existingRes.data ?? []) as Record<string, unknown>[],
+  );
 
   if (!profileRow) {
     const initialRole: Role = authUser.requestedRole === "host" ? "host" : "traveler";
@@ -666,15 +677,15 @@ export async function loadAuthenticatedUserData(
       insertRes = await client.from("profiles").insert(insertPayload).select("*").maybeSingle();
     }
     if (insertRes.data) {
-      profileRow = insertRes.data;
+      profileRow = insertRes.data as Record<string, unknown>;
     } else {
       // If a concurrent signup trigger already created the row, re-read it without modifying role
       const reread = await client
         .from("profiles")
         .select("*")
-        .eq("auth_user_id", authUser.uid)
-        .maybeSingle();
-      profileRow = reread.data;
+        .or(`auth_user_id.eq.${authUser.uid},id.eq.${authUser.uid}`)
+        .limit(5);
+      profileRow = pickBestRow((reread.data ?? []) as Record<string, unknown>[]);
     }
   }
 
