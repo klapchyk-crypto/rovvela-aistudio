@@ -15,7 +15,10 @@ enabled = true
 site_url = "https://rovvela-aistudio.netlify.app"
 additional_redirect_urls = [
   "https://rovvela-aistudio.netlify.app/**",
+  "https://rovvela-aistudio.netlify.app/auth/callback",
+  "https://rovvela-aistudio.netlify.app/login",
   "https://rovvela.com/**",
+  "https://rovvela.com/auth/callback",
   "http://localhost:3000/**",
 ]
 enable_signup = true

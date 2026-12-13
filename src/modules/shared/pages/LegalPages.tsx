@@ -1,13 +1,11 @@
 import { Link, useParams } from "@tanstack/react-router";
 import {
-  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   ClipboardCheck,
   FileText,
   History,
   Scale,
-  ShieldCheck,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -15,11 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { TravelShell } from "@/modules/travel/TravelShell";
 import { fmtDateTime } from "../format";
-import {
-  getLegalDocList,
-  interpolateOperatorRequisites,
-  LEGAL_REVIEW_DISCLAIMER,
-} from "../legal-defaults";
+import { getLegalDocList, interpolateOperatorRequisites } from "../legal-defaults";
 import { updateLegalDocument, useApp } from "../store";
 import type { LegalConsentType, LegalDocSlug, LegalDocument } from "../types";
 import { Empty, Field, inputClass, PageHeader, Panel } from "../ui/primitives";
@@ -56,14 +50,6 @@ export function LegalIndexPage() {
           title="Юридичні документи ROVVELA"
           description={`Повний пакет із ${docs.length} правил і політик платформи для України (українська мова · GDPR-сумісна структура, готова до локалізації).`}
         />
-
-        <div className="flex items-start gap-3 rounded-xl border border-amber-300/70 bg-amber-50/90 p-4 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
-          <AlertTriangle className="mt-0.5 size-5 shrink-0 text-amber-600" />
-          <div>
-            <p className="font-semibold">Статус документів: Базові юридичні шаблони (потребують перевірки юристом)</p>
-            <p className="mt-1 text-xs leading-relaxed">{LEGAL_REVIEW_DISCLAIMER}</p>
-          </div>
-        </div>
 
         <div className="space-y-6">
           {categories.map((cat) => {
@@ -178,18 +164,6 @@ export function LegalDocPage() {
                 </div>
               </div>
 
-              {current.requiresLawyerReview ? (
-                <div className="flex items-start gap-2.5 rounded-lg border border-amber-300/70 bg-amber-50/90 p-3.5 text-xs text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
-                  <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600" />
-                  <span>{LEGAL_REVIEW_DISCLAIMER}</span>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-800 dark:text-emerald-200">
-                  <ShieldCheck className="size-4 shrink-0" />
-                  <span>Документ затверджено адміністрацією ({current.updatedBy}).</span>
-                </div>
-              )}
-
               <div className="whitespace-pre-line text-sm leading-7 text-foreground/90">
                 {renderedContent}
               </div>
@@ -212,14 +186,11 @@ export function ControlLegalPage() {
 
   const [title, setTitle] = useState(selected?.title ?? "");
   const [summary, setSummary] = useState(selected?.summary ?? "");
-  const [version, setVersion] = useState(selected?.version ?? "2.0-draft");
+  const [version, setVersion] = useState(selected?.version ?? "2.0");
   const [effectiveDate, setEffectiveDate] = useState(
     selected?.effectiveDate ?? new Date().toISOString().slice(0, 10),
   );
   const [isMandatory, setIsMandatory] = useState(selected?.isMandatory !== false);
-  const [requiresLawyerReview, setRequiresLawyerReview] = useState(
-    selected?.requiresLawyerReview ?? true,
-  );
   const [notifyUsersOnUpdate, setNotifyUsersOnUpdate] = useState(false);
   const [content, setContent] = useState(selected?.content ?? "");
 
@@ -230,7 +201,6 @@ export function ControlLegalPage() {
     setVersion(selected.version);
     setEffectiveDate(selected.effectiveDate ?? new Date().toISOString().slice(0, 10));
     setIsMandatory(selected.isMandatory !== false);
-    setRequiresLawyerReview(selected.requiresLawyerReview);
     setNotifyUsersOnUpdate(false);
     setContent(selected.content);
   }, [selected]);
@@ -296,7 +266,7 @@ export function ControlLegalPage() {
                 >
                   <p className="truncate">{d.title}</p>
                   <p className="mt-0.5 font-mono text-[10px] opacity-75">
-                    v{d.version} · {d.requiresLawyerReview ? "Шаблон" : "Затверджено"}
+                    v{d.version} · {d.isMandatory !== false ? "Обов'язковий" : "Додатковий"}
                   </p>
                 </button>
               ))}
@@ -327,7 +297,7 @@ export function ControlLegalPage() {
                       version,
                       effectiveDate,
                       isMandatory,
-                      requiresLawyerReview,
+                      requiresLawyerReview: false,
                       notifyUsersOnUpdate,
                       content,
                     });
@@ -396,15 +366,6 @@ export function ControlLegalPage() {
                   <label className="flex cursor-pointer items-center gap-2 text-sm">
                     <input
                       type="checkbox"
-                      checked={requiresLawyerReview}
-                      onChange={(e) => setRequiresLawyerReview(e.target.checked)}
-                      className="size-4 accent-primary"
-                    />
-                    <span>Показувати попередження «Потребує фінальної перевірки юристом»</span>
-                  </label>
-                  <label className="flex cursor-pointer items-center gap-2 text-sm">
-                    <input
-                      type="checkbox"
                       checked={notifyUsersOnUpdate}
                       onChange={(e) => setNotifyUsersOnUpdate(e.target.checked)}
                       className="size-4 accent-primary"
@@ -445,8 +406,7 @@ export function ControlLegalPage() {
                       </span>
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      Чинний з {v.effectiveDate} · Опублікував(ла): {v.publishedBy} ·{" "}
-                      {v.requiresLawyerReview ? "Базовий шаблон" : "Затверджено"}
+                      Чинний з {v.effectiveDate} · Опублікував(ла): {v.publishedBy}
                     </p>
                   </div>
                   <span className="text-xs text-muted-foreground">

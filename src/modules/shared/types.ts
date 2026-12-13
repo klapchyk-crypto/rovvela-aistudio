@@ -123,6 +123,8 @@ export interface User {
   email: string;
   phone: string;
   role: Role;
+  /** True when user can manage host listings (owners and admins who also own properties). */
+  canHost?: boolean;
   status: UserStatus;
   city: string;
   joinedAt: string;
@@ -457,6 +459,10 @@ export interface AuthSession {
   displayName: string | null;
   photoURL: string | null;
   isAdmin: boolean;
+  /** Persistent account role stored in public.profiles (never downgraded by UI workspace switching). */
+  accountRole?: Role | null;
+  /** True if this account can manage own host listings (host or admin with owner capability). */
+  canHost?: boolean;
   isTester?: boolean;
   passwordRecovery?: boolean;
   dbSeeded: boolean | null;

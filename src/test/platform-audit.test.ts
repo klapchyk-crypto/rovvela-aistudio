@@ -96,7 +96,7 @@ describe("ROVVELA Platform Audit — Legal Suite, Consents, Admin API & Migratio
     const legacyDbPattern = new RegExp("fire" + "base|fire" + "store", "i");
     for (const doc of DEFAULT_LEGAL_DOCS) {
       expect(doc.locale).toBe("uk");
-      expect(doc.requiresLawyerReview).toBe(true);
+      expect(doc.requiresLawyerReview).toBe(false);
       expect(doc.effectiveDate).toBeTruthy();
       expect(doc.content).not.toMatch(legacyDbPattern);
       expect(doc.content).not.toMatch(/ТОВ\s+«ROVVELA»/i);

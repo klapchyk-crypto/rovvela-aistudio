@@ -6,6 +6,7 @@ export interface VerifiedCaller {
   email: string;
   emailVerified: boolean;
   isAdmin: boolean;
+  canHost?: boolean;
   isTester?: boolean;
   role?: "traveler" | "host" | "admin";
 }
@@ -28,21 +29,40 @@ async function resolveProfileRole(uid: string): Promise<{
   role: "traveler" | "host" | "admin";
   status: string;
   isTester: boolean;
+  canHost: boolean;
 }> {
   const admin = getSupabaseAdmin();
   if (admin) {
-    const { data } = await admin
+    const initial = await admin
       .from("profiles")
-      .select("role, status, is_tester")
-      .eq("auth_user_id", uid)
+      .select("role, status, is_tester, can_host")
+      .or(`auth_user_id.eq.${uid},id.eq.${uid}`)
+      .limit(1)
       .maybeSingle();
+
+    let data = initial.data;
+
+    // Graceful fallback if migration 0010 (can_host column) has not yet been applied
+    if (initial.error && /column|schema cache/i.test(initial.error.message)) {
+      const retry = await admin
+        .from("profiles")
+        .select("role, status, is_tester")
+        .or(`auth_user_id.eq.${uid},id.eq.${uid}`)
+        .limit(1)
+        .maybeSingle();
+      data = retry.data as typeof data;
+    }
 
     const rawRole = typeof data?.role === "string" ? data.role : "traveler";
     const role: "traveler" | "host" | "admin" =
       rawRole === "admin" || rawRole === "host" ? rawRole : "traveler";
     const status = typeof data?.status === "string" ? data.status : "active";
     const isTester = Boolean(data?.is_tester);
-    return { role, status, isTester };
+    const canHost =
+      Boolean((data as Record<string, unknown> | null)?.["can_host"]) ||
+      role === "host" ||
+      role === "admin";
+    return { role, status, isTester, canHost };
   }
 
   const sql = getPgAdmin();
@@ -53,7 +73,7 @@ async function resolveProfileRole(uid: string): Promise<{
       >`
         select role, status, is_tester
         from public.profiles
-        where auth_user_id = ${uid}::uuid
+        where auth_user_id = ${uid}::uuid or id = ${uid}::uuid
         limit 1
       `;
       const row = rows[0];
@@ -65,6 +85,7 @@ async function resolveProfileRole(uid: string): Promise<{
           role,
           status: row.status ?? "active",
           isTester: Boolean(row.is_tester),
+          canHost: role === "host" || role === "admin",
         };
       }
     } catch {
@@ -72,7 +93,7 @@ async function resolveProfileRole(uid: string): Promise<{
     }
   }
 
-  return { role: "traveler", status: "active", isTester: false };
+  return { role: "traveler", status: "active", isTester: false, canHost: false };
 }
 
 /**
@@ -150,6 +171,7 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
     email,
     emailVerified,
     isAdmin,
+    canHost: profile.canHost,
     isTester,
     role: profile.role,
   };

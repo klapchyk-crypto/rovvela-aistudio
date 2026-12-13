@@ -1,15 +1,48 @@
 import { createClient, type Session, type SupabaseClient, type User as SupaUser } from "@supabase/supabase-js";
 import { getAuthRedirectUrl } from "./site-config";
 
+export type SelfRegistrableRole = "traveler" | "host";
+
 export interface SupabaseAuthUser {
   uid: string;
   email: string | null;
   emailVerified: boolean;
   displayName: string | null;
   photoURL: string | null;
+  requestedRole?: SelfRegistrableRole;
 }
 
 export type OAuthProviderId = "google" | "apple" | "facebook";
+
+const PENDING_OAUTH_ROLE_KEY = "rovvela_pending_oauth_role";
+
+export function sanitizeRegistrableRole(role?: string | null): SelfRegistrableRole {
+  return role === "host" ? "host" : "traveler";
+}
+
+export function savePendingOAuthRole(role?: SelfRegistrableRole | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (role === "host") {
+      window.sessionStorage.setItem(PENDING_OAUTH_ROLE_KEY, "host");
+    } else {
+      window.sessionStorage.removeItem(PENDING_OAUTH_ROLE_KEY);
+    }
+  } catch {
+    // ignore storage errors in private browsing
+  }
+}
+
+export function consumePendingOAuthRole(): SelfRegistrableRole | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_OAUTH_ROLE_KEY);
+    window.sessionStorage.removeItem(PENDING_OAUTH_ROLE_KEY);
+    return raw === "host" ? "host" : null;
+  } catch {
+    return null;
+  }
+}
 
 export interface AuthProviderAvailability {
   email: boolean;
@@ -144,12 +177,16 @@ export function toAuthUser(user: SupaUser | null | undefined): SupabaseAuthUser 
     (typeof meta["picture"] === "string" && meta["picture"].trim()) ||
     null;
 
+  const requestedRole: SelfRegistrableRole =
+    meta["requested_role"] === "host" ? "host" : "traveler";
+
   return {
     uid: user.id,
     email: user.email ?? null,
     emailVerified: Boolean(user.email_confirmed_at || user.confirmed_at),
     displayName,
     photoURL,
+    requestedRole,
   };
 }
 
@@ -292,7 +329,206 @@ export function consumeUrlAuthFeedback(): { errorMessage: string | null; isRecov
   return { errorMessage: null, isRecovery };
 }
 
-export async function signInWithOAuthProvider(provider: OAuthProviderId): Promise<void> {
+export interface AuthCallbackResult {
+  ok: boolean;
+  user: SupabaseAuthUser | null;
+  isRecovery: boolean;
+  errorMessage: string | null;
+}
+
+/**
+ * Completes an incoming Supabase Auth redirect on /auth/callback (or /login):
+ * - OAuth PKCE (?code=...)
+ * - Email confirmation / password recovery token_hash (?token_hash=...&type=...)
+ * - Implicit hash tokens (#access_token=...)
+ * - Error reporting (?error=... / #error=...)
+ */
+export async function completeAuthCallback(): Promise<AuthCallbackResult> {
+  if (typeof window === "undefined") {
+    return { ok: false, user: null, isRecovery: false, errorMessage: null };
+  }
+
+  const feedback = consumeUrlAuthFeedback();
+  if (feedback.errorMessage) {
+    return {
+      ok: false,
+      user: null,
+      isRecovery: feedback.isRecovery,
+      errorMessage: feedback.errorMessage,
+    };
+  }
+
+  await ensurePublicSupabaseConfigLoaded();
+  const client = getSupabaseBrowserClient();
+  if (!client) {
+    return {
+      ok: false,
+      user: null,
+      isRecovery: feedback.isRecovery,
+      errorMessage:
+        "Supabase ще не підключено. Перевірте VITE_SUPABASE_URL та VITE_SUPABASE_PUBLISHABLE_KEY.",
+    };
+  }
+
+  const searchParams = new URLSearchParams(window.location.search);
+  const hashRaw = window.location.hash.startsWith("#")
+    ? window.location.hash.slice(1)
+    : window.location.hash;
+  const hashParams = new URLSearchParams(hashRaw);
+
+  const isRecovery =
+    feedback.isRecovery ||
+    searchParams.get("type") === "recovery" ||
+    hashParams.get("type") === "recovery";
+
+  const tokenHash = searchParams.get("token_hash");
+  const otpType = searchParams.get("type");
+  const code = searchParams.get("code");
+
+  const stripAuthParamsFromUrl = () => {
+    const clean = new URLSearchParams(window.location.search);
+    clean.delete("code");
+    clean.delete("token_hash");
+    clean.delete("type");
+    clean.delete("error");
+    clean.delete("error_code");
+    clean.delete("error_description");
+    const nextSearch = clean.toString();
+    const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}`;
+    window.history.replaceState({}, "", cleanUrl);
+  };
+
+  try {
+    // 1. Token hash verification (email confirmation / recovery / magiclink templates)
+    if (
+      tokenHash &&
+      (otpType === "signup" ||
+        otpType === "email" ||
+        otpType === "recovery" ||
+        otpType === "invite" ||
+        otpType === "magiclink")
+    ) {
+      stripAuthParamsFromUrl();
+      const { data, error } = await client.auth.verifyOtp({
+        token_hash: tokenHash,
+        type: otpType,
+      });
+      if (error) {
+        return {
+          ok: false,
+          user: null,
+          isRecovery,
+          errorMessage: formatAuthError(error),
+        };
+      }
+      return {
+        ok: Boolean(data.session || data.user),
+        user: toAuthUser(data.session?.user ?? data.user),
+        isRecovery,
+        errorMessage: null,
+      };
+    }
+
+    // 2. Check whether detectSessionInUrl already restored the session (PKCE or hash tokens)
+    const initial = await client.auth.getSession();
+    if (initial.data.session?.user) {
+      stripAuthParamsFromUrl();
+      return {
+        ok: true,
+        user: toAuthUser(initial.data.session.user),
+        isRecovery,
+        errorMessage: null,
+      };
+    }
+
+    // 3. Explicit PKCE code exchange if detectSessionInUrl did not exchange it yet
+    if (code) {
+      const { data, error } = await client.auth.exchangeCodeForSession(code);
+      if (data.session?.user) {
+        stripAuthParamsFromUrl();
+        return {
+          ok: true,
+          user: toAuthUser(data.session.user),
+          isRecovery,
+          errorMessage: null,
+        };
+      }
+      // Re-check session once in case Supabase client completed the same PKCE exchange concurrently
+      const retry = await client.auth.getSession();
+      if (retry.data.session?.user) {
+        stripAuthParamsFromUrl();
+        return {
+          ok: true,
+          user: toAuthUser(retry.data.session.user),
+          isRecovery,
+          errorMessage: null,
+        };
+      }
+      stripAuthParamsFromUrl();
+      return {
+        ok: false,
+        user: null,
+        isRecovery,
+        errorMessage: formatAuthError(
+          error ?? new Error("Не вдалося завершити вхід. Спробуйте увійти ще раз."),
+        ),
+      };
+    }
+
+    // 4. Fallback refresh for hash-based tokens (#access_token=...)
+    if (hashParams.get("access_token") && hashParams.get("refresh_token")) {
+      const { data, error } = await client.auth.setSession({
+        access_token: hashParams.get("access_token") ?? "",
+        refresh_token: hashParams.get("refresh_token") ?? "",
+      });
+      stripAuthParamsFromUrl();
+      if (error || !data.session?.user) {
+        return {
+          ok: false,
+          user: null,
+          isRecovery,
+          errorMessage: formatAuthError(error ?? new Error("Сесію не відновлено.")),
+        };
+      }
+      return {
+        ok: true,
+        user: toAuthUser(data.session.user),
+        isRecovery,
+        errorMessage: null,
+      };
+    }
+
+    // 5. Final check via getUser()
+    const { data: userRes } = await client.auth.getUser();
+    if (userRes.user) {
+      return {
+        ok: true,
+        user: toAuthUser(userRes.user),
+        isRecovery,
+        errorMessage: null,
+      };
+    }
+
+    return {
+      ok: false,
+      user: null,
+      isRecovery,
+      errorMessage: null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      user: null,
+      isRecovery,
+      errorMessage: formatAuthError(err),
+    };
+  }
+}
+
+export async function signInWithOAuthProvider(
+  provider: OAuthProviderId,
+  options?: { requestedRole?: SelfRegistrableRole },
+): Promise<void> {
   const availability = await fetchAuthProviderAvailability();
   if (availability.loaded && !availability[provider]) {
     const label =
@@ -302,35 +538,50 @@ export async function signInWithOAuthProvider(provider: OAuthProviderId): Promis
     );
   }
   const client = await requireClient();
-  const redirectTo = getAuthRedirectUrl("/login");
+  savePendingOAuthRole(options?.requestedRole ? sanitizeRegistrableRole(options.requestedRole) : null);
+  const redirectTo = getAuthRedirectUrl("/auth/callback");
   const { error } = await client.auth.signInWithOAuth({
     provider,
-    options: redirectTo ? { redirectTo } : {},
+    options: {
+      ...(redirectTo ? { redirectTo } : {}),
+      ...(provider === "google"
+        ? { queryParams: { access_type: "offline", prompt: "select_account" } }
+        : {}),
+    },
   });
   if (error) {
+    savePendingOAuthRole(null);
     throw new Error(formatAuthError(error));
   }
 }
 
-export async function signInWithGoogle(): Promise<void> {
-  await signInWithOAuthProvider("google");
+export async function signInWithGoogle(options?: {
+  requestedRole?: SelfRegistrableRole;
+}): Promise<void> {
+  await signInWithOAuthProvider("google", options);
 }
 
-export async function signInWithApple(): Promise<void> {
-  await signInWithOAuthProvider("apple");
+export async function signInWithApple(options?: {
+  requestedRole?: SelfRegistrableRole;
+}): Promise<void> {
+  await signInWithOAuthProvider("apple", options);
 }
 
-export async function signInWithFacebook(): Promise<void> {
-  await signInWithOAuthProvider("facebook");
+export async function signInWithFacebook(options?: {
+  requestedRole?: SelfRegistrableRole;
+}): Promise<void> {
+  await signInWithOAuthProvider("facebook", options);
 }
 
 export async function registerWithEmail(
   name: string,
   email: string,
   password: string,
+  requestedRole: SelfRegistrableRole = "traveler",
 ): Promise<{ user: SupabaseAuthUser | null; verificationSent: boolean }> {
   const cleanName = name.trim();
   const cleanEmail = email.trim().toLowerCase();
+  const safeRole = sanitizeRegistrableRole(requestedRole);
   if (cleanName.length < 2) {
     throw new Error("Вкажіть ім'я та прізвище (щонайменше 2 символи).");
   }
@@ -338,13 +589,13 @@ export async function registerWithEmail(
     throw new Error("Пароль має містити щонайменше 8 символів.");
   }
   const client = await requireClient();
-  const emailRedirectTo = getAuthRedirectUrl("/login");
+  const emailRedirectTo = getAuthRedirectUrl("/auth/callback");
 
   const { data, error } = await client.auth.signUp({
     email: cleanEmail,
     password,
     options: {
-      data: { full_name: cleanName },
+      data: { full_name: cleanName, requested_role: safeRole },
       ...(emailRedirectTo ? { emailRedirectTo } : {}),
     },
   });
@@ -383,7 +634,7 @@ export async function resendVerificationEmail(email?: string): Promise<boolean> 
   if (userRes.user?.email_confirmed_at) {
     return false;
   }
-  const emailRedirectTo = getAuthRedirectUrl("/login");
+  const emailRedirectTo = getAuthRedirectUrl("/auth/callback");
   const { error } = await client.auth.resend({
     type: "signup",
     email: targetEmail,
@@ -401,7 +652,7 @@ export async function sendPasswordReset(email: string): Promise<void> {
     throw new Error("Введіть електронну пошту.");
   }
   const client = await requireClient();
-  const redirectTo = getAuthRedirectUrl("/login");
+  const redirectTo = getAuthRedirectUrl("/auth/callback?type=recovery");
   const { error } = await client.auth.resetPasswordForEmail(
     cleanEmail,
     redirectTo ? { redirectTo } : undefined,
@@ -454,8 +705,12 @@ export function subscribeAuthState(
   const attach = (client: SupabaseClient) => {
     if (disposed) return;
 
-    // Also support token_hash confirmation/recovery links if configured in Supabase Email Templates
-    if (typeof window !== "undefined" && window.location.search) {
+    // Also support token_hash confirmation/recovery links on non-callback routes (e.g. /login)
+    if (
+      typeof window !== "undefined" &&
+      window.location.search &&
+      window.location.pathname !== "/auth/callback"
+    ) {
       const params = new URLSearchParams(window.location.search);
       const tokenHash = params.get("token_hash");
       const otpType = params.get("type");

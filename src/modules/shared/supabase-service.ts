@@ -55,13 +55,16 @@ function getClient(): SupabaseClient {
 function mapProfileRow(row: Record<string, unknown>): User {
   const id = String(row["id"] ?? "");
   const authUid = typeof row["auth_user_id"] === "string" ? row["auth_user_id"] : undefined;
+  const role = (row["role"] === "admin" || row["role"] === "host" ? row["role"] : "traveler") as Role;
+  const canHost = Boolean(row["can_host"]) || role === "host" || role === "admin";
   return {
     id,
     ...(authUid ? { uid: authUid } : {}),
     name: String(row["full_name"] ?? ""),
     email: String(row["email"] ?? ""),
     phone: String(row["phone"] ?? ""),
-    role: (row["role"] === "admin" || row["role"] === "host" ? row["role"] : "traveler") as Role,
+    role,
+    canHost,
     status: row["status"] === "blocked" ? "blocked" : "active",
     city: String(row["city"] ?? ""),
     joinedAt: String(row["joined_at"] ?? toISODate(new Date())).slice(0, 10),
@@ -512,7 +515,7 @@ function mapLegalVersionRow(row: Record<string, unknown>): LegalDocumentVersion 
     summary: String(row["summary"] ?? ""),
     content: String(row["content"] ?? ""),
     isMandatory: Boolean(row["is_mandatory"]),
-    requiresLawyerReview: row["requires_lawyer_review"] !== false,
+    requiresLawyerReview: false,
     audience:
       row["audience"] === "host" || row["audience"] === "traveler"
         ? (row["audience"] as "host" | "traveler")
@@ -627,7 +630,7 @@ export async function loadAuthenticatedUserData(
 ): Promise<AuthenticatedLoadResult> {
   const client = getClient();
 
-  // Ensure profile exists (trigger creates it on signup; upsert covers pre-existing users)
+  // Look up existing profile by auth_user_id first, then fallback by id (never overwrite existing role!)
   let { data: profileRow } = await client
     .from("profiles")
     .select("*")
@@ -635,27 +638,47 @@ export async function loadAuthenticatedUserData(
     .maybeSingle();
 
   if (!profileRow) {
-    const insertRes = await client
+    const byId = await client
       .from("profiles")
-      .upsert(
-        {
-          id: authUser.uid,
-          auth_user_id: authUser.uid,
-          role: "traveler",
-          status: "active",
-          full_name: authUser.displayName ?? authUser.email?.split("@")[0] ?? "Користувач",
-          email: authUser.email ?? "",
-          avatar_url: authUser.photoURL ?? null,
-          joined_at: toISODate(new Date()),
-          last_active_at: new Date().toISOString(),
-        },
-        { onConflict: "id" },
-      )
       .select("*")
+      .eq("id", authUser.uid)
       .maybeSingle();
-    profileRow = insertRes.data;
+    profileRow = byId.data;
   }
 
+  if (!profileRow) {
+    const initialRole: Role = authUser.requestedRole === "host" ? "host" : "traveler";
+    const insertPayload: Record<string, unknown> = {
+      id: authUser.uid,
+      auth_user_id: authUser.uid,
+      role: initialRole,
+      can_host: initialRole === "host",
+      status: "active",
+      full_name: authUser.displayName ?? authUser.email?.split("@")[0] ?? "Користувач",
+      email: authUser.email ?? "",
+      avatar_url: authUser.photoURL ?? null,
+      joined_at: toISODate(new Date()),
+      last_active_at: new Date().toISOString(),
+    };
+    let insertRes = await client.from("profiles").insert(insertPayload).select("*").maybeSingle();
+    if (insertRes.error && /column|schema cache/i.test(insertRes.error.message)) {
+      delete insertPayload["can_host"];
+      insertRes = await client.from("profiles").insert(insertPayload).select("*").maybeSingle();
+    }
+    if (insertRes.data) {
+      profileRow = insertRes.data;
+    } else {
+      // If a concurrent signup trigger already created the row, re-read it without modifying role
+      const reread = await client
+        .from("profiles")
+        .select("*")
+        .eq("auth_user_id", authUser.uid)
+        .maybeSingle();
+      profileRow = reread.data;
+    }
+  }
+
+  const fallbackRole: Role = authUser.requestedRole === "host" ? "host" : "traveler";
   const currentUserRecord: User = profileRow
     ? mapProfileRow(profileRow as Record<string, unknown>)
     : {
@@ -664,7 +687,8 @@ export async function loadAuthenticatedUserData(
         name: authUser.displayName ?? authUser.email?.split("@")[0] ?? "Користувач",
         email: authUser.email ?? "",
         phone: "",
-        role: "traveler",
+        role: fallbackRole,
+        canHost: fallbackRole === "host",
         status: "active",
         city: "",
         joinedAt: toISODate(new Date()),
@@ -877,6 +901,7 @@ export async function persistUserFields(
     city: string;
     about: string;
     role: Role;
+    canHost: boolean;
     status: User["status"];
     activity: User["activity"];
     payoutSettings: User["payoutSettings"];
@@ -897,6 +922,7 @@ export async function persistUserFields(
   if (patch.city !== undefined) payload["city"] = patch.city;
   if (patch.about !== undefined) payload["about"] = patch.about;
   if (patch.role !== undefined) payload["role"] = patch.role;
+  if (patch.canHost !== undefined) payload["can_host"] = patch.canHost;
   if (patch.status !== undefined) payload["status"] = patch.status;
   if (patch.activity !== undefined) payload["activity"] = patch.activity;
   if (patch.payoutSettings !== undefined) payload["payout_settings"] = patch.payoutSettings;
@@ -914,8 +940,9 @@ export async function persistUserFields(
   if (Object.keys(payload).length === 0) return;
   const { error } = await client.from("profiles").update(payload).eq("id", profileId);
   if (error) {
-    // Graceful fallback if migration 0008 columns aren't applied yet
+    // Graceful fallback if migration 0008 / 0010 columns aren't applied yet
     if (/column|schema cache/i.test(error.message)) {
+      delete payload["can_host"];
       delete payload["host_terms_accepted_at"];
       delete payload["host_terms_version"];
       delete payload["marketing_consent"];

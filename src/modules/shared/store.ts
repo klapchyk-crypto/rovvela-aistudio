@@ -6,6 +6,7 @@ import {
   registerWithEmail,
   reloadCurrentUser,
   resendVerificationEmail,
+  sanitizeRegistrableRole,
   sendPasswordReset,
   signInWithApple,
   signInWithEmail,
@@ -13,6 +14,7 @@ import {
   signInWithGoogle,
   subscribeAuthState,
   updateUserPassword,
+  type SelfRegistrableRole,
   type SupabaseAuthUser,
 } from "@/lib/supabase";
 import {
@@ -153,6 +155,8 @@ const INITIAL_AUTH: AuthSession = {
   displayName: null,
   photoURL: null,
   isAdmin: false,
+  accountRole: null,
+  canHost: false,
   isTester: false,
   passwordRecovery: false,
   dbSeeded: null,
@@ -289,6 +293,16 @@ export function useAuthSession(): AuthSession {
   return useSyncExternalStore(subscribeAuth, () => authSession, getInitialAuth);
 }
 
+export function getAuthSession(): AuthSession {
+  return authSession;
+}
+
+export function setAuthSessionForTests(patch: Partial<AuthSession>): void {
+  if (!isTestEnvironment()) return;
+  authSession = { ...authSession, ...patch };
+  emitAuth();
+}
+
 export function useBookingLocks(): BookingLock[] {
   return useSyncExternalStore(subscribeLocks, () => bookingLocks, getEmptyLocks);
 }
@@ -388,51 +402,71 @@ export async function refreshFromSupabase() {
       emitLocks();
 
       const fallback = getSeed();
-      setState((prev) => ({
-        ...prev,
-        version: STATE_VERSION,
-        role: (loadedData.state.role ??
-          prev.role ??
-          (loadedData.isAdmin ? "admin" : "traveler")) as Role,
-        settings: loadedData.dbSeeded
-          ? (loadedData.state.settings ?? fallback.settings)
-          : fallback.settings,
-        disabledCategories: loadedData.dbSeeded
-          ? (loadedData.state.disabledCategories ?? [])
-          : fallback.disabledCategories,
-        regions: mergeCanonicalRegions(
-          loadedData.dbSeeded
-            ? (loadedData.state.regions ?? fallback.regions)
-            : fallback.regions,
-        ),
-        users: loadedData.dbSeeded
-          ? (loadedData.state.users ?? [loadedData.currentUserRecord])
-          : [
-              ...fallback.users.filter((u) => u.id !== loadedData.currentUserRecord.id),
-              loadedData.currentUserRecord,
-            ],
-        listings: loadedData.dbSeeded ? (loadedData.state.listings ?? []) : fallback.listings,
-        bookings: loadedData.dbSeeded ? (loadedData.state.bookings ?? []) : fallback.bookings,
-        payments: loadedData.dbSeeded ? (loadedData.state.payments ?? []) : fallback.payments,
-        payoutRequests: loadedData.dbSeeded
-          ? (loadedData.state.payoutRequests ?? [])
-          : fallback.payoutRequests,
-        notifications: loadedData.dbSeeded
-          ? (loadedData.state.notifications ?? [])
-          : fallback.notifications,
-        legalDocs: loadedData.dbSeeded
-          ? (loadedData.state.legalDocs ?? DEFAULT_LEGAL_DOCS)
-          : DEFAULT_LEGAL_DOCS,
-        legalDocVersions: loadedData.state.legalDocVersions ?? prev.legalDocVersions ?? [],
-        legalConsents: loadedData.state.legalConsents ?? prev.legalConsents ?? [],
-        reviews: loadedData.dbSeeded ? (loadedData.state.reviews ?? []) : fallback.reviews,
-        tickets: loadedData.dbSeeded ? (loadedData.state.tickets ?? []) : fallback.tickets,
-        threads: loadedData.dbSeeded ? (loadedData.state.threads ?? []) : fallback.threads,
-        notices: loadedData.dbSeeded ? (loadedData.state.notices ?? []) : fallback.notices,
-        audit: loadedData.dbSeeded ? (loadedData.state.audit ?? []) : fallback.audit,
-        favorites: loadedData.favorites,
-        draft: loadedData.draft ?? prev.draft,
-      }));
+      const prevUid = authSession.uid;
+      const isSameSession = Boolean(prevUid && prevUid === activeAuthUser.uid);
+      const accountRole: Role = loadedData.isAdmin
+        ? "admin"
+        : loadedData.currentUserRecord.role === "host"
+          ? "host"
+          : "traveler";
+      const canHost = Boolean(
+        loadedData.isAdmin ||
+          loadedData.currentUserRecord.canHost ||
+          accountRole === "host",
+      );
+
+      setState((prev) => {
+        const preservedWorkspace =
+          isSameSession &&
+          prev.role &&
+          (prev.role !== "admin" || loadedData.isAdmin)
+            ? prev.role
+            : accountRole;
+
+        return {
+          ...prev,
+          version: STATE_VERSION,
+          role: preservedWorkspace,
+          settings: loadedData.dbSeeded
+            ? (loadedData.state.settings ?? fallback.settings)
+            : fallback.settings,
+          disabledCategories: loadedData.dbSeeded
+            ? (loadedData.state.disabledCategories ?? [])
+            : fallback.disabledCategories,
+          regions: mergeCanonicalRegions(
+            loadedData.dbSeeded
+              ? (loadedData.state.regions ?? fallback.regions)
+              : fallback.regions,
+          ),
+          users: loadedData.dbSeeded
+            ? (loadedData.state.users ?? [loadedData.currentUserRecord])
+            : [
+                ...fallback.users.filter((u) => u.id !== loadedData.currentUserRecord.id),
+                loadedData.currentUserRecord,
+              ],
+          listings: loadedData.dbSeeded ? (loadedData.state.listings ?? []) : fallback.listings,
+          bookings: loadedData.dbSeeded ? (loadedData.state.bookings ?? []) : fallback.bookings,
+          payments: loadedData.dbSeeded ? (loadedData.state.payments ?? []) : fallback.payments,
+          payoutRequests: loadedData.dbSeeded
+            ? (loadedData.state.payoutRequests ?? [])
+            : fallback.payoutRequests,
+          notifications: loadedData.dbSeeded
+            ? (loadedData.state.notifications ?? [])
+            : fallback.notifications,
+          legalDocs: loadedData.dbSeeded
+            ? (loadedData.state.legalDocs ?? DEFAULT_LEGAL_DOCS)
+            : DEFAULT_LEGAL_DOCS,
+          legalDocVersions: loadedData.state.legalDocVersions ?? prev.legalDocVersions ?? [],
+          legalConsents: loadedData.state.legalConsents ?? prev.legalConsents ?? [],
+          reviews: loadedData.dbSeeded ? (loadedData.state.reviews ?? []) : fallback.reviews,
+          tickets: loadedData.dbSeeded ? (loadedData.state.tickets ?? []) : fallback.tickets,
+          threads: loadedData.dbSeeded ? (loadedData.state.threads ?? []) : fallback.threads,
+          notices: loadedData.dbSeeded ? (loadedData.state.notices ?? []) : fallback.notices,
+          audit: loadedData.dbSeeded ? (loadedData.state.audit ?? []) : fallback.audit,
+          favorites: loadedData.favorites,
+          draft: loadedData.draft ?? prev.draft,
+        };
+      });
 
       authSession = {
         authReady: true,
@@ -442,6 +476,8 @@ export async function refreshFromSupabase() {
         displayName: activeAuthUser.displayName,
         photoURL: activeAuthUser.photoURL,
         isAdmin: loadedData.isAdmin,
+        accountRole,
+        canHost,
         isTester: Boolean(loadedData.isAdmin || loadedData.currentUserRecord.isTester),
         passwordRecovery: Boolean(authSession.passwordRecovery),
         dbSeeded: loadedData.dbSeeded,
@@ -544,16 +580,35 @@ export function initSupabaseSync(): () => void {
   };
 }
 
-export async function loginWithGoogle(): Promise<void> {
-  await signInWithGoogle();
+export async function syncAuthCallbackSession(
+  user: SupabaseAuthUser | null,
+): Promise<AuthSession> {
+  if (user) {
+    activeAuthUser = user;
+  } else {
+    const refreshed = await reloadCurrentUser();
+    activeAuthUser = refreshed;
+  }
+  await refreshFromSupabase();
+  return authSession;
 }
 
-export async function loginWithApple(): Promise<void> {
-  await signInWithApple();
+export async function loginWithGoogle(options?: {
+  requestedRole?: SelfRegistrableRole;
+}): Promise<void> {
+  await signInWithGoogle(options);
 }
 
-export async function loginWithFacebook(): Promise<void> {
-  await signInWithFacebook();
+export async function loginWithApple(options?: {
+  requestedRole?: SelfRegistrableRole;
+}): Promise<void> {
+  await signInWithApple(options);
+}
+
+export async function loginWithFacebook(options?: {
+  requestedRole?: SelfRegistrableRole;
+}): Promise<void> {
+  await signInWithFacebook(options);
 }
 
 export function setPasswordRecoveryMode(active: boolean): void {
@@ -571,9 +626,10 @@ export async function registerWithEmailAccount(
   name: string,
   email: string,
   password: string,
-  options?: { marketingConsent?: boolean },
+  options?: { marketingConsent?: boolean; requestedRole?: SelfRegistrableRole },
 ): Promise<{ verificationSent: boolean }> {
-  const result = await registerWithEmail(name, email, password);
+  const safeRole = sanitizeRegistrableRole(options?.requestedRole);
+  const result = await registerWithEmail(name, email, password, safeRole);
   activeAuthUser = result.user;
   await refreshFromSupabase();
   const marketingConsent = Boolean(options?.marketingConsent);
@@ -597,6 +653,25 @@ export async function registerWithEmailAccount(
         acceptedAt: ts,
       };
     });
+    if (safeRole === "host") {
+      for (const slug of MANDATORY_HOST_SLUGS) {
+        const doc = docs.find((d) => d.slug === slug);
+        createdConsents.push({
+          id: uid("cns"),
+          userId: result.user.uid,
+          userUid: result.user.uid,
+          userEmail: result.user.email ?? email.trim().toLowerCase(),
+          userName: name.trim() || result.user.displayName || email.trim(),
+          documentSlug: slug,
+          documentTitle: doc?.title ?? slug,
+          documentVersion: doc?.version ?? CURRENT_HOST_LEGAL_VERSION,
+          consentType: "mandatory_host",
+          accepted: true,
+          ...(doc?.effectiveDate ? { effectiveDate: doc.effectiveDate } : {}),
+          acceptedAt: ts,
+        });
+      }
+    }
     createdConsents.push({
       id: uid("cns"),
       userId: result.user.uid,
@@ -612,12 +687,18 @@ export async function registerWithEmailAccount(
     });
     setState((s) => ({
       ...s,
+      role: safeRole,
       users: s.users.map((u) =>
         u.id === result.user!.uid || u.uid === result.user!.uid
           ? {
               ...u,
+              role: u.role === "admin" ? "admin" : safeRole,
+              canHost: u.role === "admin" || safeRole === "host" || Boolean(u.canHost),
               legalAcceptedAt: ts,
               legalVersion: CURRENT_LEGAL_VERSION,
+              ...(safeRole === "host"
+                ? { hostTermsAcceptedAt: ts, hostTermsVersion: CURRENT_HOST_LEGAL_VERSION }
+                : {}),
               marketingConsent,
               marketingConsentUpdatedAt: ts,
             }
@@ -627,6 +708,14 @@ export async function registerWithEmailAccount(
     }));
     if (canWriteSupabase(false)) {
       void persistUserFields(result.user.uid, {
+        ...(safeRole === "host" && !authSession.isAdmin
+          ? {
+              role: "host",
+              canHost: true,
+              hostTermsAcceptedAt: ts,
+              hostTermsVersion: CURRENT_HOST_LEGAL_VERSION,
+            }
+          : {}),
         legalAcceptedAt: ts,
         legalVersion: CURRENT_LEGAL_VERSION,
         marketingConsent,
@@ -637,13 +726,15 @@ export async function registerWithEmailAccount(
     void emitCommercialNotification({
       userId: result.user.uid,
       userUid: result.user.uid,
-      role: "traveler",
+      role: safeRole,
       event: "account_registered",
       title: "Вітаємо у ROVVELA",
       body: result.verificationSent
-        ? "Акаунт створено. Підтвердіть електронну пошту за посиланням із листа, щоб активувати бронювання та кабінет власника."
-        : "Акаунт створено та активовано. Ви можете бронювати житло або перейти до кабінету власника.",
-      link: "/profile",
+        ? "Акаунт створено. Підтвердіть електронну пошту за посиланням із листа, щоб активувати бронювання та кабінет."
+        : safeRole === "host"
+          ? "Акаунт власника створено та активовано. Ви можете додати свій перший об'єкт у кабінеті ROVVELA HOST."
+          : "Акаунт створено та активовано. Ви можете бронювати житло або за бажанням стати власником об'єкта.",
+      link: safeRole === "host" ? "/host" : "/profile",
     }).catch(() => {});
   }
   return { verificationSent: result.verificationSent };
@@ -823,24 +914,70 @@ const notify = (s: AppState, hostId: string, text: string, noticeRec?: HostNotic
 });
 
 // ---------- session ----------
+/**
+ * Switches the active UI workspace (TRAVEL / HOST / CONTROL).
+ * CRITICAL: Never overwrites or downgrades the persistent account role in Supabase
+ * (especially admin accounts managing their own listings in /host, or hosts browsing /).
+ */
 export const setRole = (role: Role | null) => {
   if (!isTestEnvironment() && role === "admin" && !authSession.isAdmin) {
     toast.error("Панель ROVVELA CONTROL доступна лише адміністраторам");
     return;
   }
   setState((s) => ({ ...s, role }));
-  if (
-    canWriteSupabase(false) &&
-    authSession.uid &&
-    role &&
-    (role === "traveler" || role === "host" || (role === "admin" && authSession.isAdmin))
-  ) {
+  if (canWriteSupabase(false) && authSession.uid && role) {
     const activeUid = authSession.uid;
-    void persistUserFields(activeUid, { role, lastActive: now() }).catch((err) =>
-      reportAsyncError(err, "Не вдалося змінити роль у Supabase"),
-    );
+    void persistUserFields(activeUid, { lastActive: now() }).catch(() => {});
   }
 };
+
+/**
+ * Enables host capability on the currently signed-in account without creating a duplicate profile.
+ * - For a traveler: upgrades persistent profile role to 'host' and sets canHost = true.
+ * - For an admin: preserves role = 'admin' untouched and sets canHost = true.
+ */
+export function activateHostCapability(): void {
+  assertVerifiedSession();
+  const ts = now();
+  let targetProfileId = "";
+  let shouldUpgradeRoleToHost = false;
+
+  setState((s) => {
+    const me = currentUser(s);
+    if (!me) return s;
+    targetProfileId = me.id;
+    const isAdminAccount = authSession.isAdmin || me.role === "admin";
+    shouldUpgradeRoleToHost = !isAdminAccount && me.role === "traveler";
+    return {
+      ...s,
+      users: s.users.map((u) =>
+        u.id === me.id
+          ? {
+              ...u,
+              role: isAdminAccount ? "admin" : "host",
+              canHost: true,
+              lastActive: ts,
+            }
+          : u,
+      ),
+    };
+  });
+
+  authSession = {
+    ...authSession,
+    canHost: true,
+    accountRole: authSession.isAdmin ? "admin" : "host",
+  };
+  emitAuth();
+
+  if (targetProfileId && canWriteSupabase(false)) {
+    void persistUserFields(targetProfileId, {
+      ...(shouldUpgradeRoleToHost ? { role: "host" } : {}),
+      canHost: true,
+      lastActive: ts,
+    }).catch((err) => reportAsyncError(err, "Не вдалося активувати кабінет власника"));
+  }
+}
 
 // ---------- traveler ----------
 export const toggleFavorite = (id: string) => {
@@ -3439,19 +3576,22 @@ export function acceptHostLegalAgreement(version = CURRENT_HOST_LEGAL_VERSION) {
   assertVerifiedSession();
   const ts = now();
   let targetId = "";
+  let shouldUpgradeRoleToHost = false;
   const createdConsents: UserLegalConsent[] = [];
 
   setState((s) => {
     const me = currentUser(s);
     if (!me) return s;
-    targetId = me.uid ?? me.id;
+    targetId = me.id;
+    const isAdminAccount = authSession.isAdmin || me.role === "admin";
+    shouldUpgradeRoleToHost = !isAdminAccount && me.role === "traveler";
     const docs = getLegalDocList(s.legalDocs);
     for (const slug of MANDATORY_HOST_SLUGS) {
       const doc = docs.find((d) => d.slug === slug);
       createdConsents.push({
         id: uid("cns"),
         userId: me.id,
-        userUid: targetId,
+        userUid: me.uid ?? me.id,
         userEmail: me.email,
         userName: me.name,
         documentSlug: slug,
@@ -3466,14 +3606,33 @@ export function acceptHostLegalAgreement(version = CURRENT_HOST_LEGAL_VERSION) {
     return {
       ...s,
       users: s.users.map((u) =>
-        u.id === me.id ? { ...u, hostTermsAcceptedAt: ts, hostTermsVersion: version } : u,
+        u.id === me.id
+          ? {
+              ...u,
+              role: isAdminAccount ? "admin" : "host",
+              canHost: true,
+              hostTermsAcceptedAt: ts,
+              hostTermsVersion: version,
+            }
+          : u,
       ),
       legalConsents: [...createdConsents, ...(s.legalConsents ?? [])],
     };
   });
 
+  if (targetId) {
+    authSession = {
+      ...authSession,
+      canHost: true,
+      accountRole: authSession.isAdmin ? "admin" : "host",
+    };
+    emitAuth();
+  }
+
   if (targetId && canWriteSupabase(false)) {
     void persistUserFields(targetId, {
+      ...(shouldUpgradeRoleToHost ? { role: "host" } : {}),
+      canHost: true,
       hostTermsAcceptedAt: ts,
       hostTermsVersion: version,
     }).catch(() => {});
@@ -3530,7 +3689,8 @@ export function updateMarketingConsent(accepted: boolean) {
 
 export function updateLegalDocument(
   slug: LegalDocSlug,
-  patch: Pick<LegalDocument, "title" | "summary" | "content" | "version" | "requiresLawyerReview"> & {
+  patch: Pick<LegalDocument, "title" | "summary" | "content" | "version"> & {
+    requiresLawyerReview?: boolean;
     effectiveDate?: string;
     isMandatory?: boolean;
     notifyUsersOnUpdate?: boolean;
@@ -3557,7 +3717,7 @@ export function updateLegalDocument(
         version: patch.version.trim() || d.version,
         effectiveDate: (patch.effectiveDate ?? d.effectiveDate ?? ts.slice(0, 10)).trim(),
         isMandatory: patch.isMandatory ?? d.isMandatory ?? true,
-        requiresLawyerReview: patch.requiresLawyerReview,
+        requiresLawyerReview: false,
         updatedAt: ts,
         updatedBy: actor,
       };
@@ -3574,7 +3734,7 @@ export function updateLegalDocument(
       summary: savedDoc.summary,
       content: savedDoc.content,
       isMandatory: savedDoc.isMandatory !== false,
-      requiresLawyerReview: savedDoc.requiresLawyerReview,
+      requiresLawyerReview: false,
       audience: savedDoc.audience ?? "all",
       publishedAt: ts,
       publishedBy: actor,

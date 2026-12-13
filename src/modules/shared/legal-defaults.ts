@@ -1,7 +1,7 @@
 import type { LegalDocSlug, LegalDocument, Settings } from "./types";
 
-export const CURRENT_LEGAL_VERSION = "2.0-draft";
-export const CURRENT_HOST_LEGAL_VERSION = "2.0-draft";
+export const CURRENT_LEGAL_VERSION = "2.0";
+export const CURRENT_HOST_LEGAL_VERSION = "2.0";
 
 export const MANDATORY_REGISTRATION_SLUGS: LegalDocSlug[] = [
   "terms",
@@ -11,9 +11,6 @@ export const MANDATORY_REGISTRATION_SLUGS: LegalDocSlug[] = [
 ];
 
 export const MANDATORY_HOST_SLUGS: LegalDocSlug[] = ["host-terms", "listing-rules"];
-
-export const LEGAL_REVIEW_DISCLAIMER =
-  "УВАГА: Це структурований проєкт юридичного документа платформи ROVVELA, підготовлений на основі чинного законодавства України та принципів Регламенту ЄС 2016/679 (GDPR). Документ не проходив офіційної юридичної експертизи; перед початком комерційної експлуатації його має перевірити та затвердити кваліфікований юрист з урахуванням фактичної організаційно-правової форми оператора платформи.";
 
 const DEFAULT_UPDATED_AT = "2026-12-13T10:00:00";
 const DEFAULT_EFFECTIVE_DATE = "2026-12-13";
@@ -30,8 +27,8 @@ export const DEFAULT_LEGAL_DOCS: LegalDocument[] = [
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Основні умови реєстрації, статусу облікового запису та користування туристичним маркетплейсом ROVVELA.",
     content: `1. Загальні положення та оператор платформи
@@ -72,8 +69,8 @@ ROVVELA надає інформаційно-технологічну інфра�
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Публічна пропозиція укласти електронний договір щодо користування сервісом посередництва ROVVELA.",
     content: `1. Предмет публічної оферти
@@ -107,8 +104,8 @@ ROVVELA надає інформаційно-технологічну інфра�
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Технічні правила доступу до сервісу, інтелектуальна власність, обмеження зловживань та порядок модерації.",
     content: `1. Доступ до функціоналу
@@ -138,8 +135,8 @@ ROVVELA надає інформаційно-технологічну інфра�
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Прозорий опис того, які персональні дані збирає ROVVELA, як вони захищаються та які права мають користувачі в Україні та ЄС.",
     content: `1. Загальні принципи
@@ -177,8 +174,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Правові підстави обробки, субпроцесори, транскордонна передача даних та строки зберігання.",
     content: `1. Правові підстави обробки
@@ -218,8 +215,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Категорії файлів cookie та локального сховища браузера, що використовуються на ROVVELA, і порядок керування ними.",
     content: `1. Призначення файлів Cookie
@@ -247,8 +244,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Порядок вибору дат, розрахунку повної вартості, захисту від подвійних бронювань та заселення.",
     content: `1. Оформлення заявки на бронювання
@@ -278,8 +275,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Умови скасування бронювання мандрівником або власником для гнучкої, помірної та суворої політик.",
     content: `1. Типи політик скасування
@@ -308,8 +305,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Порядок і строки повернення коштів на платіжний засіб мандрівника, часткові повернення та підтвердження транзакцій.",
     content: `1. Підстави для повернення коштів
@@ -339,8 +336,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Порядок проведення оплат, розрахунку комісії ROVVELA, комісії еквайрингу та виплат власникам об'єктів.",
     content: `1. Порядок оплати
@@ -368,8 +365,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "host",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Спеціальні умови для власників житла (фізичних осіб, ФОП і юридичних осіб): вимоги, модерація, календар, комісія та податки.",
     content: `1. Хто може бути власником на ROVVELA
@@ -402,8 +399,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "host",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Стандарти до фотографій, описів, категорій житла, точності координат та підстави відхилення на модерації.",
     content: `1. Дозволені категорії об'єктів
@@ -435,8 +432,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Стандарти взаємоповаги, безпечної комунікації, чесних відгуків і запобігання шахрайству.",
     content: `1. Взаємна повага та недискримінація
@@ -462,8 +459,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Порядок подання скарги, строки розгляду, фіксація доказів і досудове врегулювання спорів.",
     content: `1. Початкове врегулювання між сторонами
@@ -489,8 +486,8 @@ ROVVELA дотримується Закону України «Про захис
     audience: "all",
     locale: "uk",
     updatedAt: DEFAULT_UPDATED_AT,
-    updatedBy: "ROVVELA Legal Template",
-    requiresLawyerReview: true,
+    updatedBy: "ROVVELA",
+    requiresLawyerReview: false,
     summary:
       "Збалансоване розмежування відповідальності між ROVVELA, власниками об'єктів та мандрівниками з урахуванням імперативних норм закону.",
     content: `1. Відповідальність Платформи ROVVELA
@@ -532,6 +529,7 @@ export function getLegalDocList(docs?: LegalDocument[]): LegalDocument[] {
     return {
       ...def,
       ...stored,
+      requiresLawyerReview: false,
       ...(effectiveDate !== undefined ? { effectiveDate } : {}),
       ...(isMandatory !== undefined ? { isMandatory } : {}),
       ...(audience !== undefined ? { audience } : {}),

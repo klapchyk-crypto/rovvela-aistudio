@@ -1,5 +1,5 @@
 import { Link, useHydrated, useLocation, type LinkProps } from "@tanstack/react-router";
-import { ArrowUpRight, Database, FileText, Menu, ShieldAlert, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Database, FileText, Menu, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -124,6 +124,19 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
     };
   }, [role, session.uid, session.emailVerified, session.isAdmin]);
 
+  const me = currentUser(app);
+  const canAutoEnterWorkspace =
+    Boolean(session.authReady && session.uid && session.emailVerified) &&
+    ((role === "admin" && session.isAdmin && !serverAdminDenied) ||
+      (role === "host" &&
+        Boolean(session.isAdmin || session.canHost || me?.role === "host" || me?.canHost)));
+
+  useEffect(() => {
+    if (canAutoEnterWorkspace && app.role !== role) {
+      setRole(role);
+    }
+  }, [canAutoEnterWorkspace, app.role, role]);
+
   if (!hydrated || !session.authReady) {
     return (
       <div className="grid min-h-screen place-items-center bg-background">
@@ -210,7 +223,6 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
     );
   }
 
-  const me = currentUser(app);
   const needsHostAgreement =
     role === "host" &&
     import.meta.env.MODE !== "test" &&
@@ -320,6 +332,19 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
         <NavList nav={nav} home={home} pathname={pathname} {...(onNavigate ? { onNavigate } : {})} />
       </div>
       <div className="shrink-0 space-y-1 border-t border-ink-foreground/10 p-3">
+        {product === "HOST" && session.isAdmin && (
+          <Link
+            to="/control"
+            onClick={() => {
+              setRole("admin");
+              onNavigate?.();
+            }}
+            className="flex h-9 items-center gap-2 rounded-md px-3 text-sm text-ember transition-colors hover:bg-ink-foreground/5 hover:text-ink-foreground"
+          >
+            <ShieldCheck className="size-4" />
+            Панель ROVVELA CONTROL
+          </Link>
+        )}
         <Link
           to="/legal"
           {...(onNavigate ? { onClick: onNavigate } : {})}

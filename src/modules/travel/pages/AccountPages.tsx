@@ -25,6 +25,7 @@ import {
   consumeUrlAuthFeedback,
   fetchAuthProviderAvailability,
   type AuthProviderAvailability,
+  type SelfRegistrableRole,
 } from "@/lib/supabase";
 import { ROLE_LABELS } from "@/modules/shared/catalog";
 import { fmtDate, fmtDateTime, guestsLabel, money, nightsLabel } from "@/modules/shared/format";
@@ -138,14 +139,21 @@ function TravelerOnly({ children }: { children: ReactNode }) {
   if (!session.emailVerified) {
     return <EmailVerificationCard />;
   }
-  if (app.role === "traveler") return <>{children}</>;
-  return (
-    <Empty
-      title="Розділ мандрівника"
-      text="Перемкніть активний робочий простір на «Мандрівник», щоб переглядати поїздки та профіль."
-      action={<Button onClick={() => setRole("traveler")}>Перейти як мандрівник</Button>}
-    />
-  );
+  if (app.role !== "traveler") {
+    return (
+      <TravelerWorkspaceSync>
+        <>{children}</>
+      </TravelerWorkspaceSync>
+    );
+  }
+  return <>{children}</>;
+}
+
+function TravelerWorkspaceSync({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    setRole("traveler");
+  }, []);
+  return <>{children}</>;
 }
 
 export function FavoritesPage() {
@@ -847,7 +855,10 @@ export function ProfilePage() {
                   className="w-full"
                 >
                   <Link to="/host">
-                    <KeyRound className="size-3.5" /> Стати власником об'єкта
+                    <KeyRound className="size-3.5" />{" "}
+                    {session.isAdmin || session.canHost || user?.role === "host"
+                      ? "Кабінет власника"
+                      : "Стати власником об'єкта"}
                   </Link>
                 </Button>
                 {session.isAdmin && (
@@ -930,6 +941,7 @@ export function LoginPage() {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
+  const [registerRole, setRegisterRole] = useState<SelfRegistrableRole>("traveler");
   const [newPassword, setNewPassword] = useState("");
   const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [legalAgreed, setLegalAgreed] = useState(false);
@@ -959,21 +971,43 @@ export function LoginPage() {
   }, []);
 
   useEffect(() => {
-    if (!justSignedIn || !session.uid || !session.emailVerified || session.passwordRecovery) return;
-    setJustSignedIn(false);
-    if (session.isAdmin) {
-      setRole("admin");
-      void navigate({ to: "/control" });
+    if (!session.authReady || !session.uid || !session.emailVerified || session.passwordRecovery) {
+      return;
     }
-  }, [justSignedIn, session.uid, session.emailVerified, session.isAdmin, session.passwordRecovery, navigate]);
+    // Admins must ALWAYS land directly in ROVVELA CONTROL, never on a Traveler/Host role-picker
+    if (session.isAdmin) {
+      if (justSignedIn) setJustSignedIn(false);
+      setRole("admin");
+      void navigate({ to: "/control", replace: true });
+      return;
+    }
+    if (!justSignedIn) return;
+    setJustSignedIn(false);
+    if (session.accountRole === "host") {
+      setRole("host");
+      void navigate({ to: "/host", replace: true });
+    } else {
+      setRole("traveler");
+      void navigate({ to: "/profile", replace: true });
+    }
+  }, [
+    justSignedIn,
+    session.authReady,
+    session.uid,
+    session.emailVerified,
+    session.isAdmin,
+    session.accountRole,
+    session.passwordRecovery,
+    navigate,
+  ]);
 
   const handleGoogleLogin = () => {
-    if (providers && !providers.google) {
+    if (providers?.loaded && !providers.google) {
       toast.error("Вхід через Google потребує активації та клієнтських ключів у Supabase Auth.");
       return;
     }
     setBusy(true);
-    void loginWithGoogle()
+    void loginWithGoogle(mode === "register" ? { requestedRole: registerRole } : undefined)
       .then(() => {
         try {
           acceptLegalDocuments(CURRENT_LEGAL_VERSION);
@@ -986,12 +1020,12 @@ export function LoginPage() {
   };
 
   const handleAppleLogin = () => {
-    if (providers && !providers.apple) {
+    if (providers?.loaded && !providers.apple) {
       toast.error("Вхід через Apple потребує налаштування Apple Services ID та ключа у Supabase Auth.");
       return;
     }
     setBusy(true);
-    void loginWithApple()
+    void loginWithApple(mode === "register" ? { requestedRole: registerRole } : undefined)
       .then(() => {
         try {
           acceptLegalDocuments(CURRENT_LEGAL_VERSION);
@@ -1027,14 +1061,18 @@ export function LoginPage() {
       return;
     }
     setBusy(true);
-    void registerWithEmailAccount(name, email, password, { marketingConsent: marketingAgreed })
+    void registerWithEmailAccount(name, email, password, {
+      marketingConsent: marketingAgreed,
+      requestedRole: registerRole,
+    })
       .then(({ verificationSent }) => {
         setPassword("");
         setConfirmPassword("");
+        setJustSignedIn(true);
         toast.success(
           verificationSent
             ? "Акаунт створено! Перевірте пошту для підтвердження."
-            : "Акаунт створено! Натисніть «Надіслати лист повторно», щоб підтвердити пошту.",
+            : "Акаунт створено та активовано!",
         );
       })
       .catch((err) => toast.error(err instanceof Error ? err.message : "Помилка реєстрації"))
@@ -1227,6 +1265,48 @@ export function LoginPage() {
 
             {mode === "register" && (
               <form className="space-y-4" onSubmit={handleEmailRegister}>
+                <Field label="Тип облікового запису">
+                  <div className="grid gap-2.5 sm:grid-cols-2" role="radiogroup" aria-label="Тип облікового запису">
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={registerRole === "traveler"}
+                      onClick={() => setRegisterRole("traveler")}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors ${
+                        registerRole === "traveler"
+                          ? "border-primary bg-primary/5"
+                          : "bg-background hover:bg-accent/50"
+                      }`}
+                    >
+                      <Compass className="mt-0.5 size-4 shrink-0 text-primary" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium text-foreground">Мандрівник</span>
+                        <span className="block text-xs text-muted-foreground">
+                          Пошук і бронювання житла в Україні
+                        </span>
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={registerRole === "host"}
+                      onClick={() => setRegisterRole("host")}
+                      className={`flex items-start gap-2.5 rounded-lg border p-3 text-left transition-colors ${
+                        registerRole === "host"
+                          ? "border-primary bg-primary/5"
+                          : "bg-background hover:bg-accent/50"
+                      }`}
+                    >
+                      <KeyRound className="mt-0.5 size-4 shrink-0 text-primary" />
+                      <span className="min-w-0">
+                        <span className="block text-sm font-medium text-foreground">Власник</span>
+                        <span className="block text-xs text-muted-foreground">
+                          Публікація об'єктів, календар і бронювання
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                </Field>
                 <Field label="Ім'я та прізвище">
                   <input
                     type="text"
@@ -1316,7 +1396,27 @@ export function LoginPage() {
                       className="font-medium text-foreground underline"
                     >
                       Політикою обробки персональних даних
-                    </Link>{" "}
+                    </Link>
+                    {registerRole === "host" && (
+                      <>
+                        , а також{" "}
+                        <Link
+                          to="/legal/$slug"
+                          params={{ slug: "host-terms" }}
+                          className="font-medium text-foreground underline"
+                        >
+                          Угодою для власників об'єктів
+                        </Link>{" "}
+                        та{" "}
+                        <Link
+                          to="/legal/$slug"
+                          params={{ slug: "listing-rules" }}
+                          className="font-medium text-foreground underline"
+                        >
+                          Правилами розміщення об'єктів
+                        </Link>
+                      </>
+                    )}{" "}
                     ROVVELA.
                   </span>
                 </label>
@@ -1332,7 +1432,12 @@ export function LoginPage() {
                   </span>
                 </label>
                 <Button type="submit" disabled={busy}>
-                  <UserPlus /> {busy ? "Створюємо акаунт…" : "Зареєструватися"}
+                  <UserPlus />{" "}
+                  {busy
+                    ? "Створюємо акаунт…"
+                    : registerRole === "host"
+                      ? "Зареєструватися як власник"
+                      : "Зареєструватися як мандрівник"}
                 </Button>
               </form>
             )}
@@ -1380,13 +1485,15 @@ export function LoginPage() {
                 type="button"
                 variant="outline"
                 size="lg"
-                disabled={busy || (providers !== null && !googleAvailable)}
+                disabled={busy || Boolean(providers?.loaded && !googleAvailable)}
                 className="h-auto min-h-10 w-full whitespace-normal px-4 py-2.5 text-center"
                 onClick={handleGoogleLogin}
               >
                 <LogIn className="shrink-0" />{" "}
-                {providers === null
-                  ? "Увійти через Google"
+                {!providers?.loaded
+                  ? busy
+                    ? "Авторизація…"
+                    : "Увійти через Google"
                   : googleAvailable
                     ? busy
                       ? "Авторизація…"
@@ -1397,13 +1504,15 @@ export function LoginPage() {
                 type="button"
                 variant="outline"
                 size="lg"
-                disabled={busy || (providers !== null && !appleAvailable)}
+                disabled={busy || Boolean(providers?.loaded && !appleAvailable)}
                 className="h-auto min-h-10 w-full whitespace-normal px-4 py-2.5 text-center"
                 onClick={handleAppleLogin}
               >
                 <LogIn className="shrink-0" />{" "}
-                {providers === null
-                  ? "Увійти через Apple"
+                {!providers?.loaded
+                  ? busy
+                    ? "Авторизація…"
+                    : "Увійти через Apple"
                   : appleAvailable
                     ? busy
                       ? "Авторизація…"
@@ -1411,7 +1520,7 @@ export function LoginPage() {
                     : "Apple (потрібне налаштування у Supabase)"}
               </Button>
             </div>
-            {providers && (!googleAvailable || !appleAvailable) && (
+            {providers?.loaded && (!googleAvailable || !appleAvailable) && (
               <p className="mt-2.5 text-xs text-muted-foreground">
                 У поточній конфігурації Supabase активна авторизація за Email + пароль. Провайдери{" "}
                 {[
