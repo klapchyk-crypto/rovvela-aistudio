@@ -1,5 +1,5 @@
 -- ============================================================================
--- ROVELA NEXT — Supabase Storage Buckets & Access Policies
+-- ROVVELA NEXT — Supabase Storage Buckets & Access Policies
 -- Migration: 202604120004_storage_buckets.sql
 -- Buckets: listing-photos, user-avatars, documents, support-attachments
 -- ============================================================================

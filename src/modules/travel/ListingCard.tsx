@@ -58,6 +58,18 @@ export function ListingCard({ listing, eager = false }: { listing: Listing; eage
         <span className="glass absolute left-2.5 top-2.5 rounded-full px-2.5 py-1 text-xs font-medium">
           {def.label}
         </span>
+        {(listing.isTest || listing.isDemo || listing.status === "demo") && (
+          <span
+            className={cn(
+              "absolute bottom-2.5 left-2.5 rounded-full px-2.5 py-0.5 text-[11px] font-medium shadow-sm backdrop-blur-sm",
+              listing.isTest
+                ? "bg-amber-500/90 text-amber-950"
+                : "bg-ink/75 text-ink-foreground",
+            )}
+          >
+            {listing.isTest ? "TEST" : "Демонстраційне оголошення"}
+          </span>
+        )}
         <FavButton id={listing.id} className="absolute right-2.5 top-2.5" />
       </div>
       <div className="flex flex-1 flex-col gap-1.5 p-3.5">

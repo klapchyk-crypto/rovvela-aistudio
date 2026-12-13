@@ -126,6 +126,7 @@ export function PaymentCheckoutPage() {
         providerFeePct,
         currency: booking.currency ?? listing.currency,
         idempotencyKey: `retry:${booking.id}:${Date.now()}`,
+        ...(booking.isTest || order?.isTest ? { isTest: true } : {}),
       });
       attachBookingPaymentOrder(
         booking.id,
@@ -279,6 +280,11 @@ export function PaymentCheckoutPage() {
                   <div>
                     <h1 className="text-lg font-semibold flex items-center gap-2">
                       <CreditCard className="h-5 w-5 text-primary" /> Оплата бронювання
+                      {(order.isTest || booking?.isTest) && (
+                        <Badge variant="outline" className="border-amber-500/60 text-amber-700 dark:text-amber-300">
+                          TEST
+                        </Badge>
+                      )}
                     </h1>
                     <p className="text-xs text-muted-foreground font-mono mt-0.5">{order.orderId}</p>
                   </div>

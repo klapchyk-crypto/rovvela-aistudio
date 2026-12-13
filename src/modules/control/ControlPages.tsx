@@ -4,8 +4,11 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import {
+  cleanupTestDataRemote,
   dispatchPayoutToProvider,
   fetchIntegrationsStatus,
+  setUserTesterRemote,
+  updatePlatformModesRemote,
   type IntegrationStatusResponse,
 } from '@/lib/commercial-client';
 import { CATEGORIES, STATUS_LABELS, ROLE_LABELS, BOOKING_LABELS, AMENITY_LABELS } from '../shared/catalog';
@@ -26,7 +29,7 @@ import { PageHeader, StatCard, ListingStatusPill, BookingStatusPill, Field, inpu
 
 export function ControlOverview() {
   const app = store.useApp();
-  const activeBookings = app.bookings.filter((b) => b.status !== "cancelled");
+  const activeBookings = app.bookings.filter((b) => b.status !== "cancelled" && !b.isTest);
   const totalViews = app.listings.reduce((s, l) => s + l.views, 0);
   const conversion = totalViews > 0 ? ((app.bookings.length / totalViews) * 100).toFixed(2) : "0.00";
   const pendingPayouts = (app.payoutRequests ?? []).filter(
@@ -147,9 +150,279 @@ export function ControlListings({moderationOnly=false}:{moderationOnly?:boolean}
  return <><PageHeader title={moderationOnly?'Модерація об’єктів':'Усі об’єкти'} description={moderationOnly?'Черга перевірки нових і оновлених оголошень.':'Оголошення, статуси та історія рішень.'}/><DataTable<Listing> rows={app.listings.filter(l=>!moderationOnly||l.status==='moderation')} getId={l=>l.id} search={l=>l.title+' '+l.city+' '+(findHost(l)?.name??'')} searchPlaceholder="Пошук об’єктів" filters={[{key:'status',label:'Статус',get:l=>l.status,options:Object.entries(STATUS_LABELS).map(([value,label])=>({value,label}))},{key:'category',label:'Категорія',get:l=>l.category,options:CATEGORIES.map(c=>({value:c.id,label:c.label}))},{key:'region',label:'Область',get:l=>l.region,options:app.regions.map(r=>({value:r.id,label:r.name}))}]} columns={[{key:'title',header:'Об’єкт',sort:l=>l.title,cell:l=><div className="max-w-64"><p className="font-medium">{l.title}</p><span className="text-xs text-muted-foreground">{l.city} · {findHost(l)?.name}</span></div>},{key:'status',header:'Статус',cell:l=><ListingStatusPill status={l.status}/>},{key:'price',header:'Ціна',sort:l=>l.price,cell:l=>money(l.price,l.currency),wide:true},{key:'actions',header:'Перевірка',cell:l=><Button variant="outline" size="sm" onClick={()=>{setId(l.id);setEditing(false)}}>Відкрити</Button>}]}/> <Dialog open={!!listing} onOpenChange={o=>!o&&setId('')}><DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-3xl"><DialogTitle>{listing?.title}</DialogTitle><DialogDescription>Дані об’єкта та рішення адміністратора</DialogDescription>{listing&&<>{editing?<ListingEditor key={listing.id} listing={listing} onClose={()=>setEditing(false)}/>:<><div className="flex gap-2 overflow-x-auto">{listing.photos.map((p,i)=><img key={i} src={p} alt={`Фото ${i+1}`} className="h-32 w-44 shrink-0 rounded-md object-cover"/>)}</div><ListingStatusPill status={listing.status}/><p className="whitespace-pre-line text-sm">{listing.description}</p><KV k="Адреса">{listing.address}, {listing.city}</KV><KV k="Координати">{listing.lat}, {listing.lng}</KV><KV k="Гості / ціна">{listing.guests} / {money(listing.price,listing.currency)}</KV><KV k="Зручності">{listing.amenities.map(a=>AMENITY_LABELS[a]??a).join(', ')}</KV><KV k="Умови">Мінімум {listing.minNights} ночей · {listing.checkIn}–{listing.checkOut}</KV>{listing.moderationNote&&<p className="text-sm text-destructive">{listing.moderationNote}</p>}<div className="flex flex-wrap gap-2">{(listing.status==='moderation'||listing.status==='needs_fixes'||listing.status==='rejected')&&(['approve','fixes','reject'] as const).map(d=><Button key={d} variant={d==='approve'?'default':'outline'} onClick={()=>decide(listing,d)}>{DECISIONS[d].label}</Button>)}{listing.status==='published'&&<Button variant="outline" onClick={()=>decide(listing,'pause')}>Призупинити публікацію</Button>}{listing.status!=='blocked'&&<Button variant="destructive" onClick={()=>decide(listing,'block')}>Заблокувати</Button>}{(listing.status==='paused'||listing.status==='blocked')&&<Button onClick={()=>decide(listing,'restore')}>Відновити публікацію</Button>}<Button variant="outline" onClick={()=>setEditing(true)}>Редагувати дані</Button><Button variant="ghost" className="text-destructive hover:text-destructive" onClick={()=>{if(app.bookings.some(b=>b.listingId===listing.id&&(b.status==='pending'||b.status==='confirmed'))){toast.error('Неможливо видалити об’єкт із активними бронюваннями');return}setAction({title:'Видалити об’єкт?',description:listing.title,confirmLabel:'Видалити',destructive:true,onConfirm:()=>{store.deleteListing(listing.id);setId('');toast.success('Об’єкт видалено')}})}}>Видалити</Button></div><h3 className="font-semibold">Історія</h3>{listing.history.slice().reverse().map((h,i)=><div key={i} className="border-t py-2 text-sm"><p>{h.action} · {h.actor}</p><p className="text-xs text-muted-foreground">{fmtDateTime(h.at)} {h.note}</p></div>)}</>}</>}</DialogContent></Dialog><ConfirmDialog action={action} onClose={()=>setAction(null)}/></>;
 }
 
-export function ControlUsers(){const app=store.useApp();const [id,setId]=useState(''),[action,setAction]=useState<PendingAction|null>(null);const u=app.users.find(u=>u.id===id);return <><PageHeader title="Користувачі"/><DataTable<User> rows={app.users} getId={u=>u.id} search={u=>u.name+' '+u.email} filters={[{key:'role',label:'Роль',get:u=>u.role,options:Object.entries(ROLE_LABELS).map(([value,label])=>({value,label}))},{key:'status',label:'Доступ',get:u=>u.status,options:[{value:'active',label:'Активний'},{value:'blocked',label:'Заблокований'}]}]} columns={[{key:'name',header:'Користувач',sort:u=>u.name,cell:u=><span>{u.name}<br/><span className="text-xs text-muted-foreground">{u.email}</span></span>},{key:'role',header:'Роль',cell:u=>ROLE_LABELS[u.role]},{key:'status',header:'Доступ',cell:u=>u.status==='active'?'Активний':'Заблокований'},{key:'actions',header:'',cell:u=><Button variant="outline" size="sm" onClick={()=>setId(u.id)}>Профіль</Button>}]}/><Dialog open={!!u} onOpenChange={o=>!o&&setId('')}><DialogContent className="max-h-[90dvh] overflow-y-auto"><DialogTitle>{u?.name}</DialogTitle><DialogDescription>Профіль користувача</DialogDescription>{u&&<><KV k="Email">{u.email}</KV><KV k="Телефон">{u.phone}</KV><KV k="Місто">{u.city}</KV><KV k="Об’єкти">{app.listings.filter(l=>l.hostId===u.id||(u.uid&&l.hostUid===u.uid)).length}</KV><KV k="Бронювання">{app.bookings.filter(b=>b.travelerId===u.id||b.hostId===u.id||(u.uid&&(b.travelerUid===u.uid||b.hostUid===u.uid))).length}</KV><Button variant={u.status==='active'?'destructive':'default'} onClick={()=>setAction({title:u.status==='active'?'Заблокувати доступ?':'Відновити доступ?',description:u.name,confirmLabel:'Підтвердити',...(u.status==='active'?{reasonLabel:'Причина блокування'}:{}),onConfirm:r=>{const next=u.status==='active'?'blocked':'active';store.setUserStatus(u.id,next,r);toast.success(next==='blocked'?'Доступ користувача заблоковано':'Доступ користувача відновлено')}})}>{u.status==='active'?'Заблокувати':'Відновити'}</Button><h3 className="font-semibold">Активність</h3>{u.activity.map((a,i)=><p key={i} className="border-t py-2 text-sm">{fmtDateTime(a.at)} · {a.text}</p>)}</>}</DialogContent></Dialog><ConfirmDialog action={action} onClose={()=>setAction(null)}/></>}
+export function ControlUsers() {
+  const app = store.useApp();
+  const [id, setId] = useState("");
+  const [action, setAction] = useState<PendingAction | null>(null);
+  const [testerBusy, setTesterBusy] = useState(false);
+  const u = app.users.find((x) => x.id === id);
 
-export function ControlBookings(){const app=store.useApp();const [action,setAction]=useState<PendingAction|null>(null);return <><PageHeader title="Бронювання"/><DataTable<Booking> rows={app.bookings} getId={b=>b.id} search={b=>b.id+' '+(app.listings.find(l=>l.id===b.listingId)?.title??'')} filters={[{key:'status',label:'Статус',get:b=>b.status,options:Object.entries(BOOKING_LABELS).map(([value,label])=>({value,label}))}]} columns={[{key:'id',header:'Бронювання',cell:b=><span>{b.id}<br/>{app.listings.find(l=>l.id===b.listingId)?.title}<br/><span className="text-xs text-muted-foreground">{app.users.find(u=>u.id===b.travelerId||(b.travelerUid&&u.uid===b.travelerUid))?.name} → {app.users.find(u=>u.id===b.hostId||(b.hostUid&&u.uid===b.hostUid))?.name}</span></span>},{key:'dates',header:'Дати',sort:b=>b.from,cell:b=>`${b.from} — ${b.to}`},{key:'total',header:'Сума',sort:b=>b.total,cell:b=>money(b.total)},{key:'status',header:'Статус',cell:b=><BookingStatusPill status={b.status}/>},{key:'action',header:'Змінити',cell:b=><select aria-label={`Статус ${b.id}`} value={b.status} className={inputClass} onChange={e=>{const status=e.target.value as Booking['status'];setAction({title:'Змінити статус?',description:b.id+' → '+BOOKING_LABELS[status],confirmLabel:'Підтвердити',onConfirm:()=>{try{store.setBookingStatus(b.id,status);toast.success(`Статус ${b.id} оновлено`)}catch(err){toast.error(err instanceof Error?err.message:'Не вдалося змінити статус')}}})}}>{Object.entries(BOOKING_LABELS).map(([s,label])=><option key={s} value={s}>{label}</option>)}</select>}]}/><ConfirmDialog action={action} onClose={()=>setAction(null)}/></>}
+  const toggleTester = async (target: User) => {
+    const next = !target.isTester;
+    setTesterBusy(true);
+    try {
+      await setUserTesterRemote(target.id, next);
+      store.setUserTester(target.id, next);
+      await store.refreshFromSupabase();
+      toast.success(
+        next
+          ? `${target.name} отримав доступ до TEST MODE`
+          : `Доступ TEST MODE для ${target.name} вимкнено`,
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Не вдалося оновити статус тестувальника");
+    } finally {
+      setTesterBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <PageHeader title="Користувачі" />
+      <DataTable<User>
+        rows={app.users}
+        getId={(x) => x.id}
+        search={(x) => x.name + " " + x.email}
+        filters={[
+          {
+            key: "role",
+            label: "Роль",
+            get: (x) => x.role,
+            options: Object.entries(ROLE_LABELS).map(([value, label]) => ({ value, label })),
+          },
+          {
+            key: "status",
+            label: "Доступ",
+            get: (x) => x.status,
+            options: [
+              { value: "active", label: "Активний" },
+              { value: "blocked", label: "Заблокований" },
+            ],
+          },
+          {
+            key: "tester",
+            label: "TEST MODE",
+            get: (x) => (x.role === "admin" || x.isTester ? "yes" : "no"),
+            options: [
+              { value: "yes", label: "Дозволено (Admin / Tester)" },
+              { value: "no", label: "Звичайний" },
+            ],
+          },
+        ]}
+        columns={[
+          {
+            key: "name",
+            header: "Користувач",
+            sort: (x) => x.name,
+            cell: (x) => (
+              <span>
+                {x.name}
+                {x.isTester && x.role !== "admin" && (
+                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                    TESTER
+                  </span>
+                )}
+                <br />
+                <span className="text-xs text-muted-foreground">{x.email}</span>
+              </span>
+            ),
+          },
+          { key: "role", header: "Роль", cell: (x) => ROLE_LABELS[x.role] },
+          {
+            key: "status",
+            header: "Доступ",
+            cell: (x) => (x.status === "active" ? "Активний" : "Заблокований"),
+          },
+          {
+            key: "actions",
+            header: "",
+            cell: (x) => (
+              <Button variant="outline" size="sm" onClick={() => setId(x.id)}>
+                Профіль
+              </Button>
+            ),
+          },
+        ]}
+      />
+      <Dialog open={!!u} onOpenChange={(o) => !o && setId("")}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
+          <DialogTitle>{u?.name}</DialogTitle>
+          <DialogDescription>Профіль користувача</DialogDescription>
+          {u && (
+            <>
+              <KV k="Email">{u.email}</KV>
+              <KV k="Телефон">{u.phone}</KV>
+              <KV k="Місто">{u.city}</KV>
+              <KV k="TEST MODE">
+                {u.role === "admin"
+                  ? "Увімкнено (Адміністратор)"
+                  : u.isTester
+                    ? "Дозволено (Тестувальник)"
+                    : "Вимкнено"}
+              </KV>
+              <KV k="Об’єкти">
+                {app.listings.filter((l) => l.hostId === u.id || (u.uid && l.hostUid === u.uid)).length}
+              </KV>
+              <KV k="Бронювання">
+                {
+                  app.bookings.filter(
+                    (b) =>
+                      b.travelerId === u.id ||
+                      b.hostId === u.id ||
+                      (u.uid && (b.travelerUid === u.uid || b.hostUid === u.uid)),
+                  ).length
+                }
+              </KV>
+              <div className="flex flex-wrap gap-2">
+                {u.role !== "admin" && (
+                  <Button
+                    variant="outline"
+                    disabled={testerBusy}
+                    onClick={() => void toggleTester(u)}
+                  >
+                    {u.isTester ? "Вимкнути TEST MODE" : "Дозволити TEST MODE"}
+                  </Button>
+                )}
+                <Button
+                  variant={u.status === "active" ? "destructive" : "default"}
+                  onClick={() =>
+                    setAction({
+                      title: u.status === "active" ? "Заблокувати доступ?" : "Відновити доступ?",
+                      description: u.name,
+                      confirmLabel: "Підтвердити",
+                      ...(u.status === "active" ? { reasonLabel: "Причина блокування" } : {}),
+                      onConfirm: (r) => {
+                        const next = u.status === "active" ? "blocked" : "active";
+                        store.setUserStatus(u.id, next, r);
+                        toast.success(
+                          next === "blocked"
+                            ? "Доступ користувача заблоковано"
+                            : "Доступ користувача відновлено",
+                        );
+                      },
+                    })
+                  }
+                >
+                  {u.status === "active" ? "Заблокувати" : "Відновити"}
+                </Button>
+              </div>
+              <h3 className="font-semibold">Активність</h3>
+              {u.activity.map((a, i) => (
+                <p key={i} className="border-t py-2 text-sm">
+                  {fmtDateTime(a.at)} · {a.text}
+                </p>
+              ))}
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+      <ConfirmDialog action={action} onClose={() => setAction(null)} />
+    </>
+  );
+}
+
+export function ControlBookings() {
+  const app = store.useApp();
+  const [action, setAction] = useState<PendingAction | null>(null);
+  return (
+    <>
+      <PageHeader title="Бронювання" />
+      <DataTable<Booking>
+        rows={app.bookings}
+        getId={(b) => b.id}
+        search={(b) => b.id + " " + (app.listings.find((l) => l.id === b.listingId)?.title ?? "")}
+        filters={[
+          {
+            key: "mode",
+            label: "Режим",
+            get: (b) => (b.isTest ? "test" : "live"),
+            options: [
+              { value: "live", label: "LIVE" },
+              { value: "test", label: "TEST MODE" },
+            ],
+          },
+          {
+            key: "status",
+            label: "Статус",
+            get: (b) => b.status,
+            options: Object.entries(BOOKING_LABELS).map(([value, label]) => ({ value, label })),
+          },
+        ]}
+        columns={[
+          {
+            key: "id",
+            header: "Бронювання",
+            cell: (b) => (
+              <span>
+                {b.id}
+                {b.isTest && (
+                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                    TEST
+                  </span>
+                )}
+                <br />
+                {app.listings.find((l) => l.id === b.listingId)?.title}
+                <br />
+                <span className="text-xs text-muted-foreground">
+                  {
+                    app.users.find(
+                      (u) => u.id === b.travelerId || (b.travelerUid && u.uid === b.travelerUid),
+                    )?.name
+                  }{" "}
+                  →{" "}
+                  {
+                    app.users.find(
+                      (u) => u.id === b.hostId || (b.hostUid && u.uid === b.hostUid),
+                    )?.name
+                  }
+                </span>
+              </span>
+            ),
+          },
+          { key: "dates", header: "Дати", sort: (b) => b.from, cell: (b) => `${b.from} — ${b.to}` },
+          { key: "total", header: "Сума", sort: (b) => b.total, cell: (b) => money(b.total) },
+          { key: "status", header: "Статус", cell: (b) => <BookingStatusPill status={b.status} /> },
+          {
+            key: "action",
+            header: "Змінити",
+            cell: (b) => (
+              <select
+                aria-label={`Статус ${b.id}`}
+                value={b.status}
+                className={inputClass}
+                onChange={(e) => {
+                  const status = e.target.value as Booking["status"];
+                  setAction({
+                    title: "Змінити статус?",
+                    description: b.id + " → " + BOOKING_LABELS[status],
+                    confirmLabel: "Підтвердити",
+                    onConfirm: () => {
+                      try {
+                        store.setBookingStatus(b.id, status);
+                        toast.success(`Статус ${b.id} оновлено`);
+                      } catch (err) {
+                        toast.error(
+                          err instanceof Error ? err.message : "Не вдалося змінити статус",
+                        );
+                      }
+                    },
+                  });
+                }}
+              >
+                {Object.entries(BOOKING_LABELS).map(([s, label]) => (
+                  <option key={s} value={s}>
+                    {label}
+                  </option>
+                ))}
+              </select>
+            ),
+          },
+        ]}
+      />
+      <ConfirmDialog action={action} onClose={() => setAction(null)} />
+    </>
+  );
+}
 
 export function ControlPayments() {
   const app = store.useApp();
@@ -457,6 +730,10 @@ export function ControlPayments() {
                 integrations.payoutApiConfigured
                   ? "Увімкнено (API)"
                   : "Ручний переказ + № квитанції"}
+              </span>
+              <span className="rounded-full bg-secondary px-2.5 py-1">
+                Реальні списання:{" "}
+                {integrations.liveChargesActive ? "Увімкнено (LIVE)" : "Вимкнено (безпечно)"}
               </span>
               <span className="rounded-full bg-secondary px-2.5 py-1">
                 Email:{" "}
@@ -943,6 +1220,15 @@ export function ControlPayments() {
             ],
           },
           {
+            key: "lane",
+            label: "Режим",
+            get: (p) => (p.isTest ? "test" : "live"),
+            options: [
+              { value: "live", label: "LIVE" },
+              { value: "test", label: "TEST MODE" },
+            ],
+          },
+          {
             key: "status",
             label: "Статус",
             get: (p) => p.status,
@@ -960,6 +1246,11 @@ export function ControlPayments() {
             cell: (p) => (
               <span>
                 <span className="font-mono text-xs">{p.id}</span>
+                {p.isTest && (
+                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                    TEST
+                  </span>
+                )}
                 {p.mode && (
                   <span className="ml-1.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] uppercase">
                     {p.mode}
@@ -1125,6 +1416,230 @@ export function ControlCategories(){const app=store.useApp();return <><PageHeade
 
 export function ControlRegions(){const app=store.useApp();const [name,setName]=useState(''),[city,setCity]=useState(''),[id,setId]=useState(app.regions[0]?.id??'');return <><PageHeader title="Регіони та міста"/><form className="mb-4 flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();const n=name.trim();if(app.regions.some(r=>r.name.toLowerCase()===n.toLowerCase())){toast.error('Така область вже існує');return}if(n){store.addRegion(n);setName('')}}}><input required aria-label="Нова область" value={name} onChange={e=>setName(e.target.value)} className={`${inputClass} sm:max-w-xs`} placeholder="Нова область"/><Button type="submit">Додати область</Button></form><form className="mb-5 flex flex-wrap gap-2" onSubmit={e=>{e.preventDefault();if(id&&city.trim()){store.addCity(id,city.trim());setCity('')}}}><select aria-label="Область для міста" value={id} onChange={e=>setId(e.target.value)} className={`${inputClass} sm:max-w-xs`}>{app.regions.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}</select><input required aria-label="Нове місто" value={city} onChange={e=>setCity(e.target.value)} className={`${inputClass} sm:max-w-xs`} placeholder="Нове місто"/><Button type="submit">Додати місто</Button></form><div className="divide-y border-y">{app.regions.map(r=><div key={r.id} className="py-4"><label className="flex justify-between gap-3 font-medium">{r.name}<input type="checkbox" aria-label={r.name} checked={r.enabled} onChange={()=>store.toggleRegion(r.id)} className="size-5 accent-primary"/></label><div className="mt-2 flex flex-wrap gap-2">{r.cities.map(c=><Button key={c} variant="outline" size="sm" title="Видалити місто" onClick={()=>store.removeCity(r.id,c)}>{c} ×</Button>)}</div></div>)}</div></>}
 
-export function ControlSettings(){const app=store.useApp();const [s,setS]=useState<Settings>(app.settings);const patch=(p:Partial<Settings>)=>setS(v=>({...v,...p}));const numeric: [keyof Settings,string,number,number][]=[['commissionPct','Комісія ROVVELA, %',0,50],['providerFeePct','Комісія провайдера, %',0,15],['minPhotos','Мінімум фото',0,20],['maxPhotos','Максимум фото',1,20],['minDescription','Мінімум символів опису',10,2000],['moderationSlaHours','Термін модерації, год',1,168]];const toggles:[keyof Settings,string][]=[['autoFlagComplaints','Позначати скарги'],['notifyNewListing','Нові об’єкти'],['notifyComplaint','Скарги'],['notifyPayout','Виплати'],['notifyDigest','Підсумки']];return <><PageHeader title="Налаштування платформи"/><form className="grid max-w-3xl gap-4 sm:grid-cols-2" onSubmit={e=>{e.preventDefault();if(s.minPhotos>s.maxPhotos){toast.error('Мінімум фото не може перевищувати максимум');return}store.updateSettings(s);toast.success('Налаштування збережено')}}><Field label="Назва платформи"><input required value={s.platformName} onChange={e=>patch({platformName:e.target.value})} className={inputClass}/></Field><Field label="Email підтримки"><input required type="email" value={s.supportEmail} onChange={e=>patch({supportEmail:e.target.value})} className={inputClass}/></Field><Field label="Валюта"><select value={s.defaultCurrency} onChange={e=>patch({defaultCurrency:e.target.value as Settings['defaultCurrency']})} className={inputClass}><option>UAH</option><option>EUR</option><option>USD</option></select></Field>{numeric.map(([k,label,min,max])=><Field key={k} label={label}><input required type="number" min={min} max={max} step={k==='commissionPct'||k==='providerFeePct'?0.1:1} value={Number(s[k] ?? (k==='providerFeePct'?2:0))} onChange={e=>patch({[k]:Number(e.target.value)})} className={inputClass}/></Field>)}<label className="flex items-center gap-2 text-sm"><input type="checkbox" checked disabled/>Обов’язкова модерація перед публікацією</label>{toggles.map(([k,label])=><label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={Boolean(s[k])} onChange={e=>patch({[k]:e.target.checked})} className="size-4 accent-primary"/>{label}</label>)}<div className="sm:col-span-2"><Button type="submit">Зберегти налаштування</Button></div></form></>}
+export function ControlSettings() {
+  const app = store.useApp();
+  const [s, setS] = useState<Settings>(app.settings);
+  const [modesBusy, setModesBusy] = useState(false);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
+  const [action, setAction] = useState<PendingAction | null>(null);
+
+  useEffect(() => {
+    setS(app.settings);
+  }, [app.settings]);
+
+  const patch = (p: Partial<Settings>) => setS((v) => ({ ...v, ...p }));
+  const numeric: [keyof Settings, string, number, number][] = [
+    ["commissionPct", "Комісія ROVVELA, %", 0, 50],
+    ["providerFeePct", "Комісія провайдера, %", 0, 15],
+    ["minPhotos", "Мінімум фото", 0, 20],
+    ["maxPhotos", "Максимум фото", 1, 20],
+    ["minDescription", "Мінімум символів опису", 10, 2000],
+    ["moderationSlaHours", "Термін модерації, год", 1, 168],
+  ];
+  const toggles: [keyof Settings, string][] = [
+    ["autoFlagComplaints", "Позначати скарги"],
+    ["notifyNewListing", "Нові об’єкти"],
+    ["notifyComplaint", "Скарги"],
+    ["notifyPayout", "Виплати"],
+    ["notifyDigest", "Підсумки"],
+  ];
+
+  const testBookingsCount = app.bookings.filter((b) => b.isTest).length;
+  const testPaymentsCount = app.payments.filter((p) => p.isTest).length;
+  const testListingsCount = app.listings.filter((l) => l.isTest).length;
+
+  const saveModes = async () => {
+    setModesBusy(true);
+    try {
+      const payload = {
+        showDemoListings: s.showDemoListings !== false,
+        testModeEnabled: s.testModeEnabled !== false,
+        livePaymentsEnabled: s.livePaymentsEnabled === true,
+      };
+      await updatePlatformModesRemote(payload);
+      store.updateSettings(payload);
+      toast.success("Режими платформи оновлено");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Не вдалося оновити режими платформи");
+    } finally {
+      setModesBusy(false);
+    }
+  };
+
+  const requestCleanup = () => {
+    setAction({
+      title: "Очистити всі тестові дані (TEST)?",
+      description: `Буде видалено лише записи з міткою TEST (бронювань: ${testBookingsCount}, платежів: ${testPaymentsCount}, тестових об’єктів: ${testListingsCount}). Реальні LIVE-дані та демонстраційні оголошення залишаться недоторканими.`,
+      confirmLabel: "Очистити TEST-дані",
+      destructive: true,
+      onConfirm: () => {
+        setCleanupBusy(true);
+        void cleanupTestDataRemote()
+          .then(async (res) => {
+            store.applyLocalTestDataCleanup();
+            await store.refreshFromSupabase();
+            const d = res.deleted;
+            toast.success(
+              `Очищено TEST-дані: бронювань ${d.bookings}, платежів ${d.payments}, транзакцій ${d.payment_transactions}, оголошень ${d.listings}. LIVE та DEMO не змінено.`,
+            );
+          })
+          .catch((err) => {
+            toast.error(err instanceof Error ? err.message : "Не вдалося очистити тестові дані");
+          })
+          .finally(() => setCleanupBusy(false));
+      },
+    });
+  };
+
+  return (
+    <>
+      <PageHeader title="Налаштування платформи" />
+      <Panel
+        title="Режими платформи (DEMO / TEST / LIVE) та очищення тестів"
+        className="mb-6 max-w-3xl"
+      >
+        <div className="space-y-3 text-sm">
+          <label className="flex items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={s.showDemoListings !== false}
+              onChange={(e) => patch({ showDemoListings: e.target.checked })}
+              className="mt-0.5 size-4 accent-primary"
+            />
+            <span>
+              <strong>Показувати демонстраційні оголошення (DEMO)</strong>
+              <span className="block text-xs text-muted-foreground">
+                Вітрина з демонстраційними об’єктами на карті та в каталозі (заборонено для реальних
+                бронювань і оплат).
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={s.testModeEnabled !== false}
+              onChange={(e) => patch({ testModeEnabled: e.target.checked })}
+              className="mt-0.5 size-4 accent-primary"
+            />
+            <span>
+              <strong>Тестовий режим (TEST MODE)</strong>
+              <span className="block text-xs text-muted-foreground">
+                Дозволяє адміністраторам і призначеним тестувальникам перевіряти бронювання та
+                тестові платежі без реальних списань і без впливу на LIVE-дані.
+              </span>
+            </span>
+          </label>
+          <label className="flex items-start gap-2.5">
+            <input
+              type="checkbox"
+              checked={s.livePaymentsEnabled === true}
+              onChange={(e) => patch({ livePaymentsEnabled: e.target.checked })}
+              className="mt-0.5 size-4 accent-primary"
+            />
+            <span>
+              <strong>Реальні списання WebFP (LIVE)</strong>
+              <span className="block text-xs text-muted-foreground">
+                Вимкнено за замовчуванням для безпеки. Вмикайте лише після повного завершення
+                перевірок і підключення бойового мерчанта WayForPay.
+              </span>
+            </span>
+          </label>
+          <div className="flex flex-wrap items-center gap-2 pt-2">
+            <Button type="button" disabled={modesBusy} onClick={() => void saveModes()}>
+              {modesBusy ? "Збереження..." : "Зберегти режими"}
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={cleanupBusy}
+              onClick={requestCleanup}
+            >
+              {cleanupBusy ? "Очищення..." : "Очистити тестові дані (TEST)"}
+            </Button>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            Зараз у TEST-контурі: бронювань — {testBookingsCount}, платежів — {testPaymentsCount},
+            тестових об’єктів — {testListingsCount}. Очищення видаляє лише TEST-записи та не торкається
+            LIVE-даних і DEMO-вітрини.
+          </p>
+        </div>
+      </Panel>
+      <form
+        className="grid max-w-3xl gap-4 sm:grid-cols-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (s.minPhotos > s.maxPhotos) {
+            toast.error("Мінімум фото не може перевищувати максимум");
+            return;
+          }
+          store.updateSettings(s);
+          toast.success("Налаштування збережено");
+        }}
+      >
+        <Field label="Назва платформи">
+          <input
+            required
+            value={s.platformName}
+            onChange={(e) => patch({ platformName: e.target.value })}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="Email підтримки">
+          <input
+            required
+            type="email"
+            value={s.supportEmail}
+            onChange={(e) => patch({ supportEmail: e.target.value })}
+            className={inputClass}
+          />
+        </Field>
+        <Field label="Валюта">
+          <select
+            value={s.defaultCurrency}
+            onChange={(e) => patch({ defaultCurrency: e.target.value as Settings["defaultCurrency"] })}
+            className={inputClass}
+          >
+            <option>UAH</option>
+            <option>EUR</option>
+            <option>USD</option>
+          </select>
+        </Field>
+        {numeric.map(([k, label, min, max]) => (
+          <Field key={k} label={label}>
+            <input
+              required
+              type="number"
+              min={min}
+              max={max}
+              step={k === "commissionPct" || k === "providerFeePct" ? 0.1 : 1}
+              value={Number(s[k] ?? (k === "providerFeePct" ? 2 : 0))}
+              onChange={(e) => patch({ [k]: Number(e.target.value) })}
+              className={inputClass}
+            />
+          </Field>
+        ))}
+        <label className="flex items-center gap-2 text-sm">
+          <input type="checkbox" checked disabled />
+          Обов’язкова модерація перед публікацією
+        </label>
+        {toggles.map(([k, label]) => (
+          <label key={k} className="flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={Boolean(s[k])}
+              onChange={(e) => patch({ [k]: e.target.checked })}
+              className="size-4 accent-primary"
+            />
+            {label}
+          </label>
+        ))}
+        <div className="sm:col-span-2">
+          <Button type="submit">Зберегти налаштування</Button>
+        </div>
+      </form>
+      <ConfirmDialog action={action} onClose={() => setAction(null)} />
+    </>
+  );
+}
 
 export function ControlAudit(){const app=store.useApp();return <><PageHeader title="Журнал дій"/><DataTable rows={app.audit} getId={r=>r.id} search={r=>r.actor+' '+r.action+' '+r.target} filters={[{key:'result',label:'Результат',get:r=>r.result,options:[{value:'success',label:'Успішно'},{value:'denied',label:'Відмовлено'}]}]} columns={[{key:'at',header:'Час',sort:r=>r.at,cell:r=>fmtDateTime(r.at)},{key:'actor',header:'Хто',cell:r=>r.actor},{key:'action',header:'Дія',cell:r=>r.action},{key:'target',header:'Об’єкт',cell:r=>r.target},{key:'result',header:'Результат',cell:r=>r.result==='success'?'Успішно':'Відмовлено'}]}/>{!app.audit.length&&<Empty title="Дій ще немає"/>}</>}

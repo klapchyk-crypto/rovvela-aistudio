@@ -138,6 +138,7 @@ const INITIAL_AUTH: AuthSession = {
   displayName: null,
   photoURL: null,
   isAdmin: false,
+  isTester: false,
   dbSeeded: null,
   syncing: false,
 };
@@ -423,6 +424,7 @@ export async function refreshFromSupabase() {
         displayName: activeAuthUser.displayName,
         photoURL: activeAuthUser.photoURL,
         isAdmin: loadedData.isAdmin,
+        isTester: Boolean(loadedData.isAdmin || loadedData.currentUserRecord.isTester),
         dbSeeded: loadedData.dbSeeded,
         syncing: false,
       };
@@ -590,6 +592,18 @@ export function currentUser(s: AppState): User | null {
   return s.users.find((u) => u.id === DEMO_ACCOUNT[s.role as Role]) ?? null;
 }
 
+export function isDemoListingRecord(l: Pick<Listing, "isDemo" | "status">): boolean {
+  return Boolean(l.isDemo || l.status === "demo");
+}
+
+export function canUseTestMode(
+  s: Pick<AppState, "settings">,
+  session: AuthSession = authSession,
+): boolean {
+  if (s.settings.testModeEnabled === false) return false;
+  return Boolean(session.isAdmin || session.isTester);
+}
+
 export function isOwnerOfListing(
   l: Pick<Listing, "hostId" | "hostUid">,
   user: User | null,
@@ -719,13 +733,13 @@ export function createBooking(
   from: string,
   to: string,
   guests: number,
-  opts?: { initialStatus?: "awaiting_payment" | "pending" },
+  opts?: { initialStatus?: "awaiting_payment" | "pending"; isTest?: boolean },
 ): string {
   assertCommercialWriteAllowed();
-  const id = `RV-${Math.floor(2000 + Math.random() * 7000)}`;
   let createdBooking: Booking | null = null;
   let createdNotice: HostNotice | null = null;
   const initialStatus: BookingStatus = opts?.initialStatus ?? "pending";
+  let id = `RV-${Math.floor(2000 + Math.random() * 7000)}`;
 
   setState((s) => {
     const l = s.listings.find((x) => x.id === listingId);
@@ -733,18 +747,46 @@ export function createBooking(
     if (!l || !me || s.role !== "traveler" || me.status === "blocked") {
       throw new Error("Бронювання недоступне");
     }
+    const isDemo = isDemoListingRecord(l);
+    const allowTest = isTestEnvironment() ? Boolean(opts?.isTest || authSession.isAdmin || authSession.isTester) : canUseTestMode(s, authSession);
+    const shouldBeTest = Boolean(opts?.isTest || l.isTest || (isDemo && !isTestEnvironment()));
+
+    if (!isTestEnvironment() && isDemo && !allowTest) {
+      throw new Error(
+        "Демонстраційні оголошення доступні лише для перегляду. Бронювання та оплата вимкнені.",
+      );
+    }
+    if (!isTestEnvironment() && shouldBeTest && !allowTest) {
+      throw new Error(
+        "Тестовий режим (TEST MODE) доступний лише адміністратору та дозволеним тестувальникам.",
+      );
+    }
+
     if (
       !isVisibleToTravelers(
         l,
         s.disabledCategories,
         s.regions.filter((r) => !r.enabled).map((r) => r.id),
+        s.settings.showDemoListings !== false,
+        allowTest,
       )
     ) {
       throw new Error("Об'єкт недоступний для бронювання");
     }
-    const mergedBookings = getLockedBookingsForAvailability(listingId, s.bookings);
-    const issue = bookingIssue(l, mergedBookings, from, to, guests);
+
+    const relevantBookings = shouldBeTest
+      ? s.bookings.filter((b) => Boolean(b.isTest))
+      : getLockedBookingsForAvailability(
+          listingId,
+          s.bookings.filter((b) => !b.isTest),
+        );
+    const issue = bookingIssue(l, relevantBookings, from, to, guests);
     if (issue) throw new Error(issue);
+
+    if (shouldBeTest) {
+      id = `TB-${Math.floor(2000 + Math.random() * 7000)}`;
+    }
+
     const effectiveCommissionPct = resolveEffectiveCommissionPct(s.settings, l);
     const providerFeePct = resolveProviderFeePct(s.settings);
     const p = calcPrice(l, from, to, guests, effectiveCommissionPct, providerFeePct);
@@ -772,13 +814,16 @@ export function createBooking(
       paymentStatus: "unpaid",
       currency: l.currency ?? s.settings.defaultCurrency,
       createdAt: now(),
+      ...(shouldBeTest ? { isTest: true } : {}),
     };
     createdNotice = createNoticeRecord(
       l.hostId,
       hostUid,
-      initialStatus === "awaiting_payment"
-        ? `Нове бронювання ${id} на «${l.title}» очікує онлайн-оплату`
-        : `Нове бронювання ${id} на «${l.title}» очікує підтвердження`,
+      shouldBeTest
+        ? `[TEST] Тестове бронювання ${id} на «${l.title}» (без реальних списань)`
+        : initialStatus === "awaiting_payment"
+          ? `Нове бронювання ${id} на «${l.title}» очікує онлайн-оплату`
+          : `Нове бронювання ${id} на «${l.title}» очікує підтвердження`,
       id,
     );
 
@@ -1625,6 +1670,49 @@ export const setUserStatus = (id: string, status: User["status"], reason: string
   }
 };
 
+export const setUserTester = (id: string, isTester: boolean) => {
+  assertCommercialWriteAllowed({ adminOnly: true });
+  let auditEntry: AuditEntry | undefined;
+
+  setState((s) => {
+    const u = s.users.find((x) => x.id === id);
+    if (!u) return s;
+    const text = isTester
+      ? "Надано доступ до TEST MODE"
+      : "Вимкнено доступ до TEST MODE";
+    const activity = [{ at: now(), text }, ...u.activity];
+    const next = {
+      ...s,
+      users: s.users.map((x) => (x.id === id ? { ...x, isTester, activity } : x)),
+    };
+    auditEntry = makeAuditEntry(next, text, u.name);
+    return audit(next, auditEntry.action, auditEntry.target, "success", auditEntry);
+  });
+
+  if (canWriteSupabase()) {
+    void persistUserFields(id, { isTester }).catch((err) =>
+      reportAsyncError(err, "Не вдалося оновити права тестувальника"),
+    );
+    if (auditEntry && authSession.uid) {
+      void persistAuditOnly(auditEntry, authSession.uid).catch(() => {});
+    }
+  }
+};
+
+export const applyLocalTestDataCleanup = () => {
+  setState((s) => {
+    const testBookingIds = new Set(s.bookings.filter((b) => b.isTest).map((b) => b.id));
+    const next: AppState = {
+      ...s,
+      listings: s.listings.filter((l) => !l.isTest),
+      bookings: s.bookings.filter((b) => !b.isTest),
+      payments: s.payments.filter((p) => !p.isTest && !testBookingIds.has(p.bookingId)),
+      notifications: s.notifications.filter((n) => !n.isTest),
+    };
+    return audit(next, "Очищено тестові дані (TEST MODE)", "test_data", "success");
+  });
+};
+
 export const moderateReview = (
   id: string,
   action: "hide" | "restore" | "dismiss",
@@ -2219,6 +2307,7 @@ export function recordBookingPaymentConfirmed(
             mode,
             transferRef: transactionRef,
             currency: b.currency ?? "UAH",
+            ...(b.isTest ? { isTest: true } : {}),
           },
           {
             id: `C-${bookingId}`,
@@ -2234,6 +2323,7 @@ export function recordBookingPaymentConfirmed(
             provider,
             mode,
             currency: b.currency ?? "UAH",
+            ...(b.isTest ? { isTest: true } : {}),
           },
           {
             id: `O-${bookingId}`,
@@ -2249,6 +2339,7 @@ export function recordBookingPaymentConfirmed(
             provider,
             mode,
             currency: b.currency ?? "UAH",
+            ...(b.isTest ? { isTest: true } : {}),
           },
           ...s.payments,
         ];
@@ -2256,7 +2347,9 @@ export function recordBookingPaymentConfirmed(
     const notice = createNoticeRecord(
       b.hostId,
       b.hostUid ?? b.hostId,
-      `Оплату ${b.total} ${b.currency ?? "UAH"} за бронювання ${bookingId} підтверджено (${mode === "test" ? "Тестовий шлюз" : provider.toUpperCase()}). Бронювання автоматично підтверджено, дати заблоковано.`,
+      b.isTest
+        ? `[TEST] Тестову оплату ${b.total} ${b.currency ?? "UAH"} за ${bookingId} підтверджено в Sandbox (без реального списання).`
+        : `Оплату ${b.total} ${b.currency ?? "UAH"} за бронювання ${bookingId} підтверджено (${mode === "test" ? "Тестовий шлюз" : provider.toUpperCase()}). Бронювання автоматично підтверджено, дати заблоковано.`,
       bookingId,
     );
 
@@ -2274,26 +2367,28 @@ export function recordBookingPaymentConfirmed(
 
   if (alreadyConfirmedPaid || !targetBooking) return;
 
-  // Immediately sync in-memory bookingLocks so concurrent availability checks see locked nights.
+  // Immediately sync in-memory bookingLocks ONLY for LIVE bookings (test bookings never block real dates).
   const bLocked = targetBooking;
-  const existingLockIds = new Set(bookingLocks.map((lk) => lk.id));
-  const newLocks: BookingLock[] = [];
-  for (let i = 0; i < bLocked.nights; i += 1) {
-    const date = addDays(bLocked.from, i);
-    const lockId = `${bLocked.listingId}_${date}`;
-    if (!existingLockIds.has(lockId)) {
-      newLocks.push({
-        id: lockId,
-        listingId: bLocked.listingId,
-        bookingId: bLocked.id,
-        date,
-        hostUid: bLocked.hostUid ?? bLocked.hostId,
-      });
+  if (!bLocked.isTest) {
+    const existingLockIds = new Set(bookingLocks.map((lk) => lk.id));
+    const newLocks: BookingLock[] = [];
+    for (let i = 0; i < bLocked.nights; i += 1) {
+      const date = addDays(bLocked.from, i);
+      const lockId = `${bLocked.listingId}_${date}`;
+      if (!existingLockIds.has(lockId)) {
+        newLocks.push({
+          id: lockId,
+          listingId: bLocked.listingId,
+          bookingId: bLocked.id,
+          date,
+          hostUid: bLocked.hostUid ?? bLocked.hostId,
+        });
+      }
     }
-  }
-  if (newLocks.length) {
-    bookingLocks = [...bookingLocks, ...newLocks];
-    emitLocks();
+    if (newLocks.length) {
+      bookingLocks = [...bookingLocks, ...newLocks];
+      emitLocks();
+    }
   }
 
   if (canWriteSupabase()) {

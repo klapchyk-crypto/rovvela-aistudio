@@ -1,5 +1,5 @@
 -- ============================================================================
--- ROVELA NEXT — Supabase PostgreSQL Initial Schema (20 Core Tables)
+-- ROVVELA NEXT — Supabase PostgreSQL Initial Schema (20 Core Tables)
 -- Migration: 202604120001_initial_schema.sql
 -- ============================================================================
 
@@ -563,8 +563,8 @@ create trigger trg_support_requests_updated_at
 -- ----------------------------------------------------------------------------
 create table if not exists public.platform_settings (
   id text primary key default 'platform',
-  platform_name text not null default 'ROVELA',
-  support_email text not null default 'support@rovela.ua',
+  platform_name text not null default 'ROVVELA',
+  support_email text not null default 'support@rovvela.com',
   default_currency text not null default 'UAH' check (default_currency in ('UAH', 'EUR', 'USD')),
   commission_pct numeric(5, 2) not null default 10.00,
   provider_fee_pct numeric(5, 2) not null default 2.00,

@@ -32,6 +32,7 @@ import {
   acceptLegalDocuments,
   addReview,
   attachBookingPaymentOrder,
+  canUseTestMode,
   cancelBookingWithPolicyRefund,
   createTicket,
   currentUser,
@@ -132,6 +133,8 @@ export function FavoritesPage() {
         l,
         app.disabledCategories,
         app.regions.filter((r) => !r.enabled).map((r) => r.id),
+        app.settings.showDemoListings !== false,
+        canUseTestMode(app, session),
       ),
   );
   return (

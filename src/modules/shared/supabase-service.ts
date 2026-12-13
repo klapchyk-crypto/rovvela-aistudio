@@ -75,6 +75,7 @@ function mapProfileRow(row: Record<string, unknown>): User {
     ...(typeof row["legal_version"] === "string"
       ? { legalVersion: row["legal_version"] }
       : {}),
+    ...(row["is_tester"] ? { isTester: true } : {}),
   };
 }
 
@@ -153,6 +154,7 @@ function mapListingRows(
       category,
       status: String(row["status"] ?? "draft") as ListingStatus,
       isDemo: Boolean(row["is_demo"]),
+      ...(row["is_test"] ? { isTest: true } : {}),
       hostId: String(row["host_id"] ?? ""),
       ...(hostUid ? { hostUid } : {}),
       pausedBy: (row["paused_by"] === "host" || row["paused_by"] === "admin"
@@ -244,6 +246,7 @@ function mapBookingRow(row: Record<string, unknown>): Booking {
     ...(row["refund_amount"] != null ? { refundAmount: Number(row["refund_amount"]) } : {}),
     ...(typeof row["refund_ref"] === "string" ? { refundRef: row["refund_ref"] } : {}),
     ...(typeof row["refund_reason"] === "string" ? { refundReason: row["refund_reason"] } : {}),
+    ...(row["is_test"] ? { isTest: true } : {}),
   };
 }
 
@@ -274,6 +277,7 @@ function mapPaymentRow(row: Record<string, unknown>): Payment {
     currency: (row["currency"] === "EUR" || row["currency"] === "USD"
       ? row["currency"]
       : "UAH") as NonNullable<Payment["currency"]>,
+    ...(row["is_test"] ? { isTest: true } : {}),
   };
 }
 
@@ -333,6 +337,7 @@ function mapNotificationRow(row: Record<string, unknown>): AppNotification {
     read: Boolean(row["is_read"]),
     createdAt: String(row["created_at"] ?? nowIso()),
     ...(typeof row["link"] === "string" ? { link: row["link"] } : {}),
+    ...(row["is_test"] ? { isTest: true } : {}),
   };
 }
 
@@ -440,6 +445,8 @@ function mapSettingsRow(row: Record<string, unknown> | null): {
       notifyPayout: Boolean(row["notify_payout"] ?? false),
       notifyDigest: Boolean(row["notify_digest"] ?? true),
       showDemoListings: row["show_demo_listings"] !== false,
+      testModeEnabled: row["test_mode_enabled"] !== false,
+      livePaymentsEnabled: row["live_payments_enabled"] === true,
     },
     disabledCategories: Array.isArray(row["disabled_categories"])
       ? (row["disabled_categories"] as CategoryId[])
@@ -776,6 +783,7 @@ export async function persistUserFields(
     legalAcceptedAt: string;
     legalVersion: string;
     lastActive: string;
+    isTester: boolean;
   }>,
 ): Promise<void> {
   const client = getClient();
@@ -791,6 +799,7 @@ export async function persistUserFields(
   if (patch.legalAcceptedAt !== undefined) payload["legal_accepted_at"] = patch.legalAcceptedAt;
   if (patch.legalVersion !== undefined) payload["legal_version"] = patch.legalVersion;
   if (patch.lastActive !== undefined) payload["last_active_at"] = patch.lastActive;
+  if (patch.isTester !== undefined) payload["is_tester"] = patch.isTester;
 
   if (Object.keys(payload).length === 0) return;
   const { error } = await client.from("profiles").update(payload).eq("id", profileId);
@@ -838,6 +847,7 @@ export async function persistListing(
     category: listing.category,
     status: listing.status,
     is_demo: Boolean(listing.isDemo),
+    is_test: Boolean(listing.isTest),
     title: listing.title,
     description: listing.description,
     guests: listing.guests,
@@ -971,6 +981,7 @@ export async function persistCreateBooking(
     p_check_out: booking.to,
     p_guests: booking.guests,
     p_initial_status: booking.status === "pending" ? "pending" : "awaiting_payment",
+    p_is_test: Boolean(booking.isTest),
   });
   if (error) {
     throw new Error(error.message);
@@ -982,13 +993,14 @@ export async function persistCreateBooking(
     userUid: notice.hostUid ?? notice.hostId,
     role: "host",
     event: "booking_created",
-    title: `Нове бронювання ${booking.id}`,
+    title: booking.isTest ? `[TEST] Нове бронювання ${booking.id}` : `Нове бронювання ${booking.id}`,
     body: notice.text,
     channel: "in_app",
     emailStatus: "not_applicable",
     read: false,
     createdAt: notice.at,
     link: "/host/bookings",
+    ...(booking.isTest ? { isTest: true } : {}),
   });
 }
 
@@ -1015,7 +1027,7 @@ export async function persistBookingStatus(
       .eq("id", booking.id);
     if (error) throw new Error(error.message);
 
-    if (status === "confirmed") {
+    if (status === "confirmed" && !booking.isTest) {
       const days: Record<string, unknown>[] = [];
       for (let i = 0; i < booking.nights; i += 1) {
         days.push({
@@ -1273,6 +1285,7 @@ export async function persistAppNotification(notif: AppNotification): Promise<vo
         email_to: notif.emailTo ?? null,
         link: notif.link ?? null,
         is_read: notif.read,
+        is_test: Boolean(notif.isTest),
         created_at: notif.createdAt,
       },
       { onConflict: "id" },
@@ -1318,6 +1331,8 @@ export async function persistPlatformSettings(
       notify_payout: settings.notifyPayout,
       notify_digest: settings.notifyDigest,
       show_demo_listings: settings.showDemoListings !== false,
+      test_mode_enabled: settings.testModeEnabled !== false,
+      live_payments_enabled: settings.livePaymentsEnabled === true,
       disabled_categories: disabledCategories,
       regions,
       legal_docs: legalDocs,

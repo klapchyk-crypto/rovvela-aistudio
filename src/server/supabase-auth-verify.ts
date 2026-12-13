@@ -1,3 +1,4 @@
+import { getPgAdmin } from "./pg-admin";
 import { getSupabaseAdmin, getSupabaseServerUrl } from "./supabase-admin";
 
 export interface VerifiedCaller {
@@ -5,6 +6,7 @@ export interface VerifiedCaller {
   email: string;
   emailVerified: boolean;
   isAdmin: boolean;
+  isTester?: boolean;
   role?: "traveler" | "host" | "admin";
 }
 
@@ -25,27 +27,57 @@ function extractBearerToken(request: Request): string {
 async function resolveProfileRole(uid: string): Promise<{
   role: "traveler" | "host" | "admin";
   status: string;
+  isTester: boolean;
 }> {
   const admin = getSupabaseAdmin();
-  if (!admin) {
-    return { role: "traveler", status: "active" };
-  }
-  const { data } = await admin
-    .from("profiles")
-    .select("role, status")
-    .eq("auth_user_id", uid)
-    .maybeSingle();
+  if (admin) {
+    const { data } = await admin
+      .from("profiles")
+      .select("role, status, is_tester")
+      .eq("auth_user_id", uid)
+      .maybeSingle();
 
-  const rawRole = typeof data?.role === "string" ? data.role : "traveler";
-  const role: "traveler" | "host" | "admin" =
-    rawRole === "admin" || rawRole === "host" ? rawRole : "traveler";
-  const status = typeof data?.status === "string" ? data.status : "active";
-  return { role, status };
+    const rawRole = typeof data?.role === "string" ? data.role : "traveler";
+    const role: "traveler" | "host" | "admin" =
+      rawRole === "admin" || rawRole === "host" ? rawRole : "traveler";
+    const status = typeof data?.status === "string" ? data.status : "active";
+    const isTester = Boolean(data?.is_tester);
+    return { role, status, isTester };
+  }
+
+  const sql = getPgAdmin();
+  if (sql) {
+    try {
+      const rows = await sql<
+        Array<{ role: string | null; status: string | null; is_tester: boolean | null }>
+      >`
+        select role, status, is_tester
+        from public.profiles
+        where auth_user_id = ${uid}::uuid
+        limit 1
+      `;
+      const row = rows[0];
+      if (row) {
+        const rawRole = row.role ?? "traveler";
+        const role: "traveler" | "host" | "admin" =
+          rawRole === "admin" || rawRole === "host" ? rawRole : "traveler";
+        return {
+          role,
+          status: row.status ?? "active",
+          isTester: Boolean(row.is_tester),
+        };
+      }
+    } catch {
+      // Fall back to least-privilege traveler if lookup fails
+    }
+  }
+
+  return { role: "traveler", status: "active", isTester: false };
 }
 
 /**
  * Verifies a Supabase Auth JWT Bearer token on the server.
- * Admin privileges are verified strictly against public.profiles (never trusted from client input).
+ * Admin and tester privileges are verified strictly against public.profiles (never trusted from client input).
  */
 export async function verifySupabaseToken(token: string): Promise<VerifiedCaller | null> {
   if (!token) return null;
@@ -71,9 +103,9 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
     // Fallback verification via Supabase Auth REST /auth/v1/user if publishable key is present
     const url = getSupabaseServerUrl();
     const apiKey =
-      process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
       process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
       process.env["VITE_SUPABASE_ANON_KEY"]?.trim() ||
+      process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() ||
       "";
     if (!url || !apiKey) {
       return null;
@@ -111,12 +143,14 @@ export async function verifySupabaseToken(token: string): Promise<VerifiedCaller
   }
 
   const isAdmin = profile.role === "admin" && profile.status === "active";
+  const isTester = (profile.isTester || isAdmin) && profile.status === "active";
 
   return {
     uid,
     email,
     emailVerified,
     isAdmin,
+    isTester,
     role: profile.role,
   };
 }

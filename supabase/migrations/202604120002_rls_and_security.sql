@@ -1,5 +1,5 @@
 -- ============================================================================
--- ROVELA NEXT — Row Level Security (RLS), Auth Profile Trigger & RBAC
+-- ROVVELA NEXT — Row Level Security (RLS), Auth Profile Trigger & RBAC
 -- Migration: 202604120002_rls_and_security.sql
 -- ============================================================================
 

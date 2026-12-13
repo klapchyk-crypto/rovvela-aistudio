@@ -4,11 +4,15 @@ let adminClient: SupabaseClient | null = null;
 let cachedConfigKey = "";
 
 export function getSupabaseServerUrl(): string {
-  return (
-    process.env["SUPABASE_URL"]?.trim() ||
-    process.env["VITE_SUPABASE_URL"]?.trim() ||
-    ""
-  );
+  const viteUrl = process.env["VITE_SUPABASE_URL"]?.trim() || "";
+  const srvUrl = process.env["SUPABASE_URL"]?.trim() || "";
+  if (viteUrl && /^https?:\/\//i.test(viteUrl)) {
+    return viteUrl;
+  }
+  if (srvUrl && /^https?:\/\//i.test(srvUrl) && !/\.lovable\.cloud(?:\/|$)/i.test(srvUrl)) {
+    return srvUrl;
+  }
+  return srvUrl || viteUrl;
 }
 
 export function getSupabaseServiceRoleKey(): string {

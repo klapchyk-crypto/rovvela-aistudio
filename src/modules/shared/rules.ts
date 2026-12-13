@@ -46,11 +46,13 @@ export function statusAfterSubmit(): ListingStatus {
 
 /** Published and active demo showcase listings of enabled categories and regions are shown to travellers. */
 export function isVisibleToTravelers(
-  l: Pick<Listing, "status" | "category" | "region" | "isDemo">,
+  l: Pick<Listing, "status" | "category" | "region" | "isDemo" | "isTest">,
   disabledCategories: string[],
   disabledRegions: string[],
   showDemoListings = true,
+  allowTestListings = false,
 ): boolean {
+  if (l.isTest && !allowTestListings) return false;
   const statusVisible =
     l.status === "published" || (l.status === "demo" && showDemoListings);
   if (!statusVisible) return false;

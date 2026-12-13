@@ -1,5 +1,5 @@
 -- ============================================================================
--- ROVELA NEXT — Atomic Booking, Availability Lock & Payment Webhook RPCs
+-- ROVVELA NEXT — Atomic Booking, Availability Lock & Payment Webhook RPCs
 -- Migration: 202604120003_booking_and_payment_rpcs.sql
 -- ============================================================================
 
@@ -217,7 +217,8 @@ create or replace function public.confirm_booking_payment_atomic(
   p_booking_id text,
   p_order_id text,
   p_provider text,
-  p_mode text
+  p_mode text,
+  p_transaction_ref text default null
 )
 returns public.bookings
 language plpgsql
@@ -261,3 +262,5 @@ begin
   return v_updated;
 end;
 $$;
+
+grant execute on function public.confirm_booking_payment_atomic(text, text, text, text, text) to service_role, authenticated;

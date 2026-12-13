@@ -13,6 +13,7 @@ import {
   loadUkraineGeoCatalog,
   searchUkraineLocations,
 } from "../modules/shared/ukraine-geo";
+import { getPgAdmin, getPlatformModeFlags, isPgAdminConfigured } from "./pg-admin";
 import { getSupabaseAdmin, isSupabaseServerConfigured } from "./supabase-admin";
 import { verifyBearerAuth } from "./supabase-auth-verify";
 import {
@@ -28,19 +29,66 @@ import {
 } from "./payment-store";
 
 async function syncBookingPaymentConfirmedInSupabase(order: PaymentOrderRecord | null): Promise<void> {
-  if (!order || order.status !== "paid" || !isSupabaseServerConfigured()) return;
+  if (!order || order.status !== "paid") return;
   try {
-    const admin = getSupabaseAdmin();
-    if (!admin) return;
-    await admin.rpc("confirm_booking_payment_atomic", {
-      p_booking_id: order.bookingId,
-      p_order_id: order.orderId,
-      p_provider: order.provider,
-      p_mode: order.mode,
-      p_transaction_ref: order.transactionRef ?? null,
-    });
+    if (isSupabaseServerConfigured()) {
+      const admin = getSupabaseAdmin();
+      if (admin) {
+        await admin.rpc("confirm_booking_payment_atomic", {
+          p_booking_id: order.bookingId,
+          p_order_id: order.orderId,
+          p_provider: order.provider,
+          p_mode: order.isTest ? "test" : order.mode,
+          p_transaction_ref: order.transactionRef ?? null,
+        });
+        return;
+      }
+    }
+    const sql = getPgAdmin();
+    if (sql) {
+      await sql`
+        select public.submit_booking_pay_atomic(
+          ${order.bookingId},
+          ${order.orderId},
+          ${order.provider},
+          ${order.isTest ? "test" : order.mode},
+          ${order.transactionRef ?? null}
+        )
+      `;
+    }
   } catch {
     // Non-blocking sync: payment webhook ack must still succeed
+  }
+}
+
+async function mirrorPaymentOrderToPg(order: PaymentOrderRecord, travelerUid?: string | null): Promise<void> {
+  const sql = getPgAdmin();
+  if (!sql) return;
+  try {
+    await sql`
+      insert into public.payments (
+        id, order_id, idempotency_key, booking_id, listing_id, host_id,
+        traveler_auth_uid, payment_type, amount, commission_pct, commission_amount,
+        provider_fee_pct, provider_fee, host_amount, net_platform_revenue,
+        currency, provider, mode, status, party, webhook_verified, is_test
+      )
+      values (
+        ${order.orderId}, ${order.orderId}, ${order.idempotencyKey}, ${order.bookingId},
+        ${order.listingId || null}, ${order.hostId || null},
+        ${travelerUid ?? null}::uuid, ${"payment"}, ${order.amount},
+        ${order.commissionPct ?? null}, ${order.commission},
+        ${order.providerFeePct ?? null}, ${order.providerFee ?? 0},
+        ${order.hostAmount}, ${order.netPlatformRevenue ?? order.commission},
+        ${order.currency}, ${order.provider}, ${order.isTest ? "test" : order.mode},
+        ${order.status}, ${order.travelerName}, ${order.webhookVerified}, ${Boolean(order.isTest)}
+      )
+      on conflict (order_id) do update set
+        status = excluded.status,
+        webhook_verified = excluded.webhook_verified,
+        updated_at = now()
+    `;
+  } catch {
+    // Best-effort DB mirror (e.g. if booking wasn't yet written or unit test booking ID)
   }
 }
 
@@ -615,24 +663,35 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
 
   if (path === "/api/system/integrations" && method === "GET") {
     const cfg = getEnvConfig(url.origin);
+    const modeFlags = await getPlatformModeFlags();
+    const liveChargesActive =
+      cfg.activeProvider !== "test_sandbox" &&
+      cfg.paymentMode === "live" &&
+      modeFlags.livePaymentsEnabled;
+
     let notice: string;
-    if (cfg.activeProvider === "wayforpay" && cfg.paymentMode === "test") {
+    if (cfg.activeProvider === "wayforpay" && liveChargesActive) {
+      notice = "Підключено комерційний шлюз WebFP (WayForPay LIVE). Реальні списання увімкнено адміністратором.";
+    } else if (cfg.activeProvider === "wayforpay") {
       notice =
-        "Підключено WebFP (WayForPay) у тестовому режимі (PAYMENT_MODE=test). Реальні списання вимкнено; перевіряються HMAC-MD5 підписи форми/інвойсу, serviceUrl-вебхука, CHECK_STATUS та REFUND.";
-    } else if (cfg.activeProvider === "wayforpay" && cfg.paymentMode === "live") {
-      notice = "Підключено комерційний шлюз WebFP (WayForPay LIVE).";
+        "Підключено WebFP (WayForPay) у безпечному тестовому режимі. Реальні списання вимкнено; перевіряються HMAC-MD5 підписи форми/інвойсу, serviceUrl-вебхука, CHECK_STATUS та REFUND.";
     } else if (cfg.activeProvider === "liqpay") {
-      notice = `Підключено шлюз LiqPay (${cfg.paymentMode.toUpperCase()}).`;
+      notice = `Підключено шлюз LiqPay (${liveChargesActive ? "LIVE" : "TEST"}).`;
     } else if (cfg.requestedProvider === "wayforpay" && !cfg.hasWayForPay) {
       notice =
         "Вибрано PAYMENT_PROVIDER=wayforpay (WebFP), але не задано WAYFORPAY_MERCHANT_ACCOUNT та WAYFORPAY_SECRET_KEY. Задіяно ROVVELA Sandbox (тестовий режим) з постійним атомарним сховищем.";
     } else {
       notice =
-        "Комерційні ключі WebFP (WayForPay) не налаштовані. Оплати працюють у чесному тестовому режимі (ROVVELA Sandbox) із постійним серверним сховищем та HMAC-перевіркою вебхуків.";
+        "Реальні списання вимкнено. Оплати працюють у безпечному тестовому режимі (ROVVELA Sandbox) із постійним серверним сховищем та HMAC-перевіркою вебхуків.";
     }
 
     return json({
       ...cfg,
+      dbAdminConfigured: isPgAdminConfigured() || isSupabaseServerConfigured(),
+      showDemoListings: modeFlags.showDemoListings,
+      testModeEnabled: modeFlags.testModeEnabled,
+      livePaymentsEnabled: modeFlags.livePaymentsEnabled,
+      liveChargesActive,
       notice,
     });
   }
@@ -792,6 +851,7 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         providerFeePct?: number;
         currency?: Currency;
         idempotencyKey?: string;
+        isTest?: boolean;
       };
 
       if (!body.bookingId || !body.listingId || !body.from || !body.to || !body.price) {
@@ -823,15 +883,78 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         return json({ error: "Некоректна сума замовлення" }, 400);
       }
 
-      const idempotencyKey = body.idempotencyKey?.trim() || `pay:${body.bookingId}`;
       const origin = process.env["APP_URL"]?.trim() || url.origin;
       const cfg = getEnvConfig(origin);
+      const pg = getPgAdmin();
+
+      let isTestOrder = Boolean(body.isTest);
+      let livePaymentsEnabled = false;
+      let verifiedCallerUid: string | null = null;
+
+      if (pg) {
+        const modeFlags = await getPlatformModeFlags();
+        livePaymentsEnabled = modeFlags.livePaymentsEnabled;
+
+        const [listingRow] = await pg<
+          Array<{ status: string; is_demo: boolean; is_test: boolean }>
+        >`
+          select status, is_demo, is_test
+          from public.listings
+          where id = ${body.listingId}
+          limit 1
+        `;
+        const [bookingRow] = await pg<Array<{ is_test: boolean }>>`
+          select is_test
+          from public.bookings
+          where id = ${body.bookingId}
+          limit 1
+        `;
+
+        const isDemoListing = Boolean(listingRow && (listingRow.is_demo || listingRow.status === "demo"));
+        const isTestListing = Boolean(listingRow?.is_test);
+        const isTestBooking = Boolean(bookingRow?.is_test);
+
+        if (isDemoListing || isTestListing || isTestBooking || body.isTest) {
+          const caller = await verifyBearerAuth(request);
+          const allowedTester = Boolean(caller && (caller.isAdmin || caller.isTester));
+          if (!modeFlags.testModeEnabled || !allowedTester) {
+            return json(
+              {
+                error: isDemoListing
+                  ? "Демонстраційні оголошення доступні лише для перегляду. Бронювання та оплата вимкнені."
+                  : "Тестові оплати (TEST MODE) доступні лише адміністратору та дозволеним тестувальникам.",
+              },
+              403,
+            );
+          }
+          verifiedCallerUid = caller!.uid;
+          isTestOrder = true;
+        }
+      }
+
+      // Enforce safe payment mode:
+      // 1. TEST orders ALWAYS use server-side ROVVELA Sandbox (never charge a real card).
+      // 2. LIVE orders NEVER run in live charge mode unless admin explicitly enabled live_payments_enabled in DB
+      //    (when DB is connected). Unit tests without DB preserve cfg.activeProvider/cfg.paymentMode behavior.
+      const effectiveProvider: ConfiguredPaymentProvider = isTestOrder
+        ? "test_sandbox"
+        : pg && cfg.paymentMode === "live" && !livePaymentsEnabled
+          ? "test_sandbox"
+          : cfg.activeProvider;
+      const effectiveMode: "test" | "live" = isTestOrder
+        ? "test"
+        : pg && cfg.paymentMode === "live" && !livePaymentsEnabled
+          ? "test"
+          : cfg.paymentMode;
+
+      const idempotencyKey = body.idempotencyKey?.trim() || `pay:${body.bookingId}`;
 
       const { order, idempotentHit, alreadyPaid } = await store.createOrderAtomic(
         idempotencyKey,
         () => {
           const uniqueSuffix = `${Date.now().toString(36).toUpperCase()}${randomBytes(2).toString("hex").toUpperCase()}`;
-          const orderId = `ORD-${body.bookingId}-${uniqueSuffix}`;
+          const orderPrefix = isTestOrder ? "TEST-ORD" : "ORD";
+          const orderId = `${orderPrefix}-${body.bookingId}-${uniqueSuffix}`;
           const nowIso = new Date().toISOString();
           const fresh: PaymentOrderRecord = {
             orderId,
@@ -852,13 +975,14 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
             netPlatformRevenue: calc.netPlatformRevenue,
             hostAmount: calc.payout,
             currency: safeCurrency,
-            provider: cfg.activeProvider,
-            mode: cfg.paymentMode,
+            provider: effectiveProvider,
+            mode: effectiveMode,
             status: "pending",
             createdAt: nowIso,
             updatedAt: nowIso,
             checkoutUrl: `/pay/${orderId}`,
             webhookVerified: false,
+            ...(isTestOrder ? { isTest: true } : {}),
           };
           const providerPayload = buildProviderPayload(fresh, origin);
           if (providerPayload) {
@@ -877,6 +1001,10 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
           },
           409,
         );
+      }
+
+      if (!idempotentHit && pg) {
+        await mirrorPaymentOrderToPg(order, verifiedCallerUid);
       }
 
       let finalOrder = order;
@@ -1699,6 +1827,193 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
       });
     } catch {
       return json({ valid: false, error: "Помилка перевірки файлу" }, 400);
+    }
+  }
+
+  // ---------- Admin-only TEST MODE & Safe Cleanup APIs ----------
+  if (path === "/api/admin/testers" && method === "POST") {
+    const caller = await verifyBearerAuth(request);
+    if (!caller) return json({ error: "Потрібна авторизація адміністратора" }, 401);
+    if (!caller.isAdmin) {
+      return json({ error: "Керування тестувальниками дозволено лише адміністратору" }, 403);
+    }
+    try {
+      const body = (await request.json()) as { userId?: string; isTester?: boolean };
+      const userId = body.userId?.trim();
+      if (!userId || typeof body.isTester !== "boolean") {
+        return json({ error: "Вкажіть userId та boolean isTester" }, 400);
+      }
+
+      const sql = getPgAdmin();
+      const sb = getSupabaseAdmin();
+      if (sql) {
+        const updated = await sql<Array<{ id: string; full_name: string; is_tester: boolean }>>`
+          update public.profiles
+          set is_tester = ${body.isTester}, updated_at = now()
+          where id = ${userId} or auth_user_id::text = ${userId}
+          returning id, full_name, is_tester
+        `;
+        const target = updated[0];
+        if (!target) return json({ error: "Користувача не знайдено" }, 404);
+        await sql`
+          insert into public.admin_logs (id, actor_id, actor_auth_uid, actor_name, action, target_type, target_id, result)
+          values (
+            ${`au-${Date.now().toString(36)}`},
+            ${caller.uid},
+            ${caller.uid}::uuid,
+            ${caller.email || "Адміністратор"},
+            ${body.isTester ? "Надано права тестувальника (TEST MODE)" : "Відкликано права тестувальника (TEST MODE)"},
+            ${"profile"},
+            ${target.id},
+            ${"success"}
+          )
+        `;
+        return json({ ok: true, userId: target.id, isTester: target.is_tester });
+      }
+      if (sb) {
+        const { error } = await sb
+          .from("profiles")
+          .update({ is_tester: body.isTester })
+          .eq("id", userId);
+        if (error) return json({ error: error.message }, 400);
+        return json({ ok: true, userId, isTester: body.isTester });
+      }
+      return json({ ok: true, userId, isTester: body.isTester, localOnly: true });
+    } catch {
+      return json({ error: "Помилка оновлення прав тестувальника" }, 400);
+    }
+  }
+
+  if (path === "/api/admin/platform-modes" && method === "POST") {
+    const caller = await verifyBearerAuth(request);
+    if (!caller) return json({ error: "Потрібна авторизація адміністратора" }, 401);
+    if (!caller.isAdmin) {
+      return json({ error: "Керування режимами платформи дозволено лише адміністратору" }, 403);
+    }
+    try {
+      const body = (await request.json()) as {
+        showDemoListings?: boolean;
+        testModeEnabled?: boolean;
+        livePaymentsEnabled?: boolean;
+      };
+      const cfg = getEnvConfig(url.origin);
+      if (body.livePaymentsEnabled === true && !cfg.hasWayForPay && !cfg.hasLiqPay) {
+        return json(
+          {
+            error:
+              "Неможливо увімкнути реальні списання: не налаштовано ключі платіжного провайдера WebFP (WayForPay) або LiqPay.",
+          },
+          400,
+        );
+      }
+
+      const sql = getPgAdmin();
+      if (sql) {
+        const [updated] = await sql<
+          Array<{
+            show_demo_listings: boolean;
+            test_mode_enabled: boolean;
+            live_payments_enabled: boolean;
+          }>
+        >`
+          update public.platform_settings
+          set
+            show_demo_listings = coalesce(${body.showDemoListings ?? null}::boolean, show_demo_listings),
+            test_mode_enabled = coalesce(${body.testModeEnabled ?? null}::boolean, test_mode_enabled),
+            live_payments_enabled = coalesce(${body.livePaymentsEnabled ?? null}::boolean, live_payments_enabled),
+            updated_at = now()
+          where id = ${"platform"}
+          returning show_demo_listings, test_mode_enabled, live_payments_enabled
+        `;
+        await sql`
+          insert into public.admin_logs (id, actor_id, actor_auth_uid, actor_name, action, target_type, target_id, result)
+          values (
+            ${`au-${Date.now().toString(36)}`},
+            ${caller.uid},
+            ${caller.uid}::uuid,
+            ${caller.email || "Адміністратор"},
+            ${"Оновлено режими платформи (DEMO/TEST/LIVE)"},
+            ${"platform_settings"},
+            ${"platform"},
+            ${"success"}
+          )
+        `;
+        return json({
+          ok: true,
+          showDemoListings: updated?.show_demo_listings !== false,
+          testModeEnabled: updated?.test_mode_enabled !== false,
+          livePaymentsEnabled: updated?.live_payments_enabled === true,
+        });
+      }
+
+      return json({
+        ok: true,
+        showDemoListings: body.showDemoListings ?? true,
+        testModeEnabled: body.testModeEnabled ?? true,
+        livePaymentsEnabled: body.livePaymentsEnabled ?? false,
+        localOnly: true,
+      });
+    } catch {
+      return json({ error: "Помилка оновлення режимів платформи" }, 400);
+    }
+  }
+
+  if (path === "/api/admin/test-data/cleanup" && method === "POST") {
+    const caller = await verifyBearerAuth(request);
+    if (!caller) return json({ error: "Потрібна авторизація адміністратора" }, 401);
+    if (!caller.isAdmin) {
+      return json({ error: "Очищення тестових даних дозволено лише адміністратору" }, 403);
+    }
+    try {
+      const storePurge = await store.purgeTestOrders();
+      let dbDeleted: Record<string, number> = {
+        payment_transactions: 0,
+        payments: 0,
+        bookings: 0,
+        notifications: 0,
+        listings: 0,
+      };
+
+      const sql = getPgAdmin();
+      if (sql) {
+        const [res] = await sql<Array<{ result: { ok?: boolean; deleted?: Record<string, number> } }>>`
+          select public.cleanup_test_data_atomic() as result
+        `;
+        if (res?.result?.deleted) {
+          dbDeleted = res.result.deleted;
+        }
+        await sql`
+          insert into public.admin_logs (id, actor_id, actor_auth_uid, actor_name, action, target_type, target_id, result)
+          values (
+            ${`au-${Date.now().toString(36)}`},
+            ${caller.uid},
+            ${caller.uid}::uuid,
+            ${caller.email || "Адміністратор"},
+            ${"Очищено тестові дані (TEST MODE)"},
+            ${"test_data"},
+            ${JSON.stringify(dbDeleted)},
+            ${"success"}
+          )
+        `;
+      } else if (isSupabaseServerConfigured()) {
+        const sb = getSupabaseAdmin();
+        if (sb) {
+          const { data } = await sb.rpc("cleanup_test_data_atomic");
+          if (data && typeof data === "object" && "deleted" in data) {
+            dbDeleted = (data as { deleted: Record<string, number> }).deleted;
+          }
+        }
+      }
+
+      return json({
+        ok: true,
+        deleted: {
+          ...dbDeleted,
+          sandboxOrders: storePurge.ordersRemoved,
+        },
+      });
+    } catch {
+      return json({ error: "Помилка очищення тестових даних" }, 500);
     }
   }
 

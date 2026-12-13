@@ -80,6 +80,8 @@ export interface Listing extends ListingForm {
   status: ListingStatus;
   /** Marks initial showcase/demo objects separately from real host listings. */
   isDemo?: boolean;
+  /** Marks isolated TEST MODE listings visible only to admins and approved testers. */
+  isTest?: boolean;
   hostId: string;
   hostUid?: string;
   pausedBy: "" | "host" | "admin";
@@ -131,6 +133,8 @@ export interface User {
   legalAcceptedAt?: string;
   legalVersion?: string;
   payoutSettings?: HostPayoutSettings;
+  /** Admin-granted flag allowing this user to operate in isolated TEST MODE. */
+  isTester?: boolean;
 }
 
 export type BookingStatus = "awaiting_payment" | "pending" | "confirmed" | "completed" | "cancelled";
@@ -169,6 +173,8 @@ export interface Booking {
   refundAmount?: number;
   refundRef?: string;
   refundReason?: string;
+  /** True for TEST MODE bookings — excluded from live finance, payouts, and live calendar locks. */
+  isTest?: boolean;
 }
 
 export type PaymentType = "payment" | "commission" | "refund" | "payout";
@@ -189,6 +195,8 @@ export interface Payment {
   mode?: "test" | "live";
   transferRef?: string;
   currency?: Currency;
+  /** True for TEST MODE payments — excluded from live revenue & payouts. */
+  isTest?: boolean;
 }
 
 export type PayoutRequestStatus = "requested" | "approved" | "processing" | "paid" | "rejected";
@@ -233,6 +241,7 @@ export interface AppNotification {
   read: boolean;
   createdAt: string;
   link?: string;
+  isTest?: boolean;
 }
 
 export type LegalDocSlug =
@@ -347,6 +356,10 @@ export interface Settings {
   notifyDigest: boolean;
   /** Toggle visibility of demo/showcase listings on the catalog and map. */
   showDemoListings?: boolean;
+  /** Toggle availability of isolated TEST MODE for admins & approved testers. */
+  testModeEnabled?: boolean;
+  /** Explicit admin switch for LIVE payment charges (OFF by default). */
+  livePaymentsEnabled?: boolean;
 }
 
 export interface AppState {
@@ -387,6 +400,7 @@ export interface AuthSession {
   displayName: string | null;
   photoURL: string | null;
   isAdmin: boolean;
+  isTester?: boolean;
   dbSeeded: boolean | null;
   syncing: boolean;
 }

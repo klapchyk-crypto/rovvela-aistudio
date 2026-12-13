@@ -32,9 +32,11 @@ import {
 } from "@/modules/shared/pricing";
 import {
   attachBookingPaymentOrder,
+  canUseTestMode,
   createBooking,
   currentUser,
   getLockedBookingsForAvailability,
+  isDemoListingRecord,
   loginWithGoogle,
   sendTravelerMessage,
   setRole,
@@ -191,16 +193,33 @@ function BookingCard({
   const providerFeePct = resolveProviderFeePct(app.settings);
   const price = calcPrice(listing, from, to, guests, effectiveCommissionPct, providerFeePct);
 
+  const isDemo = isDemoListingRecord(listing);
+  const canTest = canUseTestMode(app, session);
+  const [useTestBooking, setUseTestBooking] = useState(Boolean(isDemo || listing.isTest));
+  const effectiveIsTest = Boolean(isDemo || listing.isTest || (canTest && useTestBooking));
+  const demoBlockedForVisitor = isDemo && !canTest;
+
   const visible = isVisibleToTravelers(
     listing,
     app.disabledCategories,
     app.regions.filter((r) => !r.enabled).map((r) => r.id),
+    app.settings.showDemoListings !== false,
+    canTest,
   );
-  const occupiedBookings = getLockedBookingsForAvailability(listing.id, app.bookings);
+  const occupiedBookings = effectiveIsTest
+    ? app.bookings.filter((b) => Boolean(b.isTest))
+    : getLockedBookingsForAvailability(
+        listing.id,
+        app.bookings.filter((b) => !b.isTest),
+      );
   const error = from && to ? bookingIssue(listing, occupiedBookings, from, to, guests) : "";
-  const ready = Boolean(from && to) && !error && visible;
+  const ready = Boolean(from && to) && !error && visible && !demoBlockedForVisitor;
 
   const book = async () => {
+    if (demoBlockedForVisitor) {
+      toast.info("Демонстраційне оголошення доступне лише для перегляду");
+      return;
+    }
     if (!session.uid) {
       setBusy(true);
       void loginWithGoogle()
@@ -226,6 +245,7 @@ function BookingCard({
     try {
       const id = createBooking(listing.id, from, to, guests, {
         initialStatus: "awaiting_payment",
+        ...(effectiveIsTest ? { isTest: true } : {}),
       });
       const me = currentUser(app);
       try {
@@ -249,6 +269,7 @@ function BookingCard({
           providerFeePct,
           currency: listing.currency,
           idempotencyKey: `booking:${id}`,
+          ...(effectiveIsTest ? { isTest: true } : {}),
         });
         attachBookingPaymentOrder(
           id,
@@ -256,7 +277,11 @@ function BookingCard({
           paymentResp.order.provider,
           paymentResp.order.mode,
         );
-        toast.success(`Бронювання ${id} створено — перехід до оплати`);
+        toast.success(
+          effectiveIsTest
+            ? `Тестове бронювання ${id} (TEST) створено — перехід до Sandbox-оплати`
+            : `Бронювання ${id} створено — перехід до оплати`,
+        );
         void navigate({ to: "/pay/$orderId", params: { orderId: paymentResp.order.orderId } });
       } catch {
         toast.success(`Запит на бронювання ${id} надіслано`, {
@@ -346,24 +371,48 @@ function BookingCard({
           </div>
         </dl>
       )}
+      {canTest && !isDemo && !listing.isTest && (
+        <label className="mt-3 flex items-center gap-2 rounded-lg border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+          <input
+            type="checkbox"
+            checked={useTestBooking}
+            onChange={(e) => setUseTestBooking(e.target.checked)}
+            className="accent-primary"
+          />
+          <span>
+            <strong>TEST MODE:</strong> створити ізольоване тестове бронювання (без реальних списань)
+          </span>
+        </label>
+      )}
+      {canTest && (isDemo || listing.isTest) && (
+        <p className="mt-3 rounded-lg border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+          <strong>TEST MODE активний:</strong> бронювання та оплата пройдуть у безпечному тестовому
+          режимі без реального списання коштів.
+        </p>
+      )}
       <Button
         className="mt-4 h-11 w-full text-base"
         disabled={
+          demoBlockedForVisitor ||
           busy ||
           !visible ||
           (session.uid !== null && session.emailVerified && app.role === "traveler" && !ready)
         }
         onClick={book}
       >
-        {!session.uid
-          ? "Увійти через Google для бронювання"
-          : !session.emailVerified
-            ? "Підтвердіть email для бронювання"
-            : app.role === "traveler"
-              ? "Забронювати"
-              : "Перемкнутися на мандрівника"}
+        {demoBlockedForVisitor
+          ? "Демонстраційне оголошення — бронювання вимкнено"
+          : !session.uid
+            ? "Увійти через Google для бронювання"
+            : !session.emailVerified
+              ? "Підтвердіть email для бронювання"
+              : app.role === "traveler"
+                ? effectiveIsTest
+                  ? "Забронювати (TEST)"
+                  : "Забронювати"
+                : "Перемкнутися на мандрівника"}
       </Button>
-      {!session.uid && (
+      {!session.uid && !demoBlockedForVisitor && (
         <p className="mt-2 text-center text-xs text-muted-foreground">
           Або{" "}
           <Link to="/login" className="font-medium text-primary hover:underline">
@@ -373,7 +422,11 @@ function BookingCard({
       )}
       <p className="mt-3 flex items-start gap-1.5 text-xs text-muted-foreground">
         <ShieldCheck className="mt-px size-3.5 shrink-0" />
-        Після створення бронювання відкриється сторінка оплати з серверним розрахунком суми.
+        {demoBlockedForVisitor
+          ? "Це демонстраційне оголошення для ознайомлення з ROVVELA. Ви можете переглянути дати та розрахунок вартості; реальне бронювання й оплата вимкнені."
+          : effectiveIsTest
+            ? "Тестове бронювання (TEST) ізольоване від реальних фінансів, виплат і календаря гостей."
+            : "Після створення бронювання відкриється сторінка оплати з серверним розрахунком суми."}
       </p>
     </aside>
   );
@@ -474,14 +527,36 @@ export function ListingPage() {
             <ArrowLeft /> До карти
           </Link>
         </Button>
-        {listing.status !== "published" && <ListingStatusPill status={listing.status} />}
+        {(listing.isDemo || listing.status === "demo") && (
+          <span className="rounded-full border border-border bg-secondary px-2.5 py-0.5 text-xs font-medium text-foreground">
+            Демонстраційне оголошення
+          </span>
+        )}
+        {listing.isTest && (
+          <span className="rounded-full bg-amber-500/20 px-2.5 py-0.5 text-xs font-semibold text-amber-800 dark:text-amber-200">
+            TEST MODE
+          </span>
+        )}
+        {listing.status !== "published" && listing.status !== "demo" && (
+          <ListingStatusPill status={listing.status} />
+        )}
       </div>
-      {listing.status !== "published" && (
+      {(listing.isDemo || listing.status === "demo") ? (
+        <p className="mb-4 rounded-lg border border-border bg-secondary/60 px-4 py-3 text-sm text-foreground/85">
+          <strong>Демонстраційне оголошення:</strong> показано для ознайомлення з інтерфейсом та
+          можливостями ROVVELA. Бронювання та оплата для звичайних відвідувачів вимкнені.
+        </p>
+      ) : listing.isTest ? (
+        <p className="mb-4 rounded-lg border border-amber-400/50 bg-amber-50/70 px-4 py-3 text-sm text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
+          <strong>TEST MODE:</strong> це ізольоване тестове оголошення видиме лише адміністратору та
+          дозволеним тестувальникам.
+        </p>
+      ) : listing.status !== "published" ? (
         <p className="mb-4 rounded-lg border border-warning/40 bg-warning/10 px-4 py-3 text-sm">
           Це попередній перегляд: об'єкт не опубліковано, мандрівники його не бачать і забронювати
           не можуть.
         </p>
-      )}
+      ) : null}
 
       <div className="mb-4 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
         <div className="min-w-0">

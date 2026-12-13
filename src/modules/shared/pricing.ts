@@ -251,13 +251,18 @@ export function calcHostBalances(
   hostPayments: Payment[],
   hostPayoutRequests: PayoutRequest[],
 ): HostFinancialSummary {
+  const liveBookings = hostBookings.filter((b) => !b.isTest);
+  const liveBookingIdSet = new Set(liveBookings.map((b) => b.id));
+  const livePayments = hostPayments.filter(
+    (p) => !p.isTest && (liveBookingIdSet.size === 0 || liveBookingIdSet.has(p.bookingId)),
+  );
   const paidBookingIds = new Set(
-    hostPayments
+    livePayments
       .filter((p) => p.type === "payment" && p.status === "success")
       .map((p) => p.bookingId),
   );
   const refundByBooking = new Map<string, number>();
-  for (const p of hostPayments) {
+  for (const p of livePayments) {
     if (p.type === "refund" && p.status !== "failed") {
       refundByBooking.set(p.bookingId, (refundByBooking.get(p.bookingId) ?? 0) + p.amount);
     }
@@ -269,7 +274,7 @@ export function calcHostBalances(
   let pendingBalance = 0;
   let cancelledCount = 0;
 
-  for (const b of hostBookings) {
+  for (const b of liveBookings) {
     if (b.status === "cancelled") {
       cancelledCount += 1;
     }
@@ -329,7 +334,7 @@ export function calcHostBalances(
     .filter((r) => r.status === "paid")
     .reduce((sum, r) => sum + r.amount, 0);
 
-  const refundedTotal = hostPayments
+  const refundedTotal = livePayments
     .filter((p) => p.type === "refund" && p.status !== "failed")
     .reduce((sum, p) => sum + p.amount, 0);
 
@@ -359,21 +364,25 @@ export function calcControlFinancialMetrics(
   payoutRequests: PayoutRequest[],
   providerFeePct = DEFAULT_PROVIDER_FEE_PCT,
 ): ControlFinancialMetrics {
-  const bookingMap = new Map(bookings.map((b) => [b.id, b]));
-  const successfulPayments = payments.filter((p) => p.type === "payment" && p.status === "success");
-  const failedPayments = payments.filter((p) => p.type === "payment" && p.status === "failed");
+  const liveBookings = bookings.filter((b) => !b.isTest);
+  const testBookingIds = new Set(bookings.filter((b) => b.isTest).map((b) => b.id));
+  const livePayments = payments.filter((p) => !p.isTest && !testBookingIds.has(p.bookingId));
+
+  const bookingMap = new Map(liveBookings.map((b) => [b.id, b]));
+  const successfulPayments = livePayments.filter((p) => p.type === "payment" && p.status === "success");
+  const failedPayments = livePayments.filter((p) => p.type === "payment" && p.status === "failed");
 
   const totalPaymentsGross = successfulPayments.reduce((sum, p) => sum + p.amount, 0);
   const successfulPaymentsCount = successfulPayments.length;
   const failedPaymentsCount =
     failedPayments.length +
-    bookings.filter(
+    liveBookings.filter(
       (b) =>
         b.paymentStatus === "failed" &&
         !failedPayments.some((p) => p.bookingId === b.id),
     ).length;
 
-  const platformCommission = payments
+  const platformCommission = livePayments
     .filter((p) => p.type === "commission" && p.status === "success")
     .reduce((sum, p) => sum + p.amount, 0);
 
@@ -385,11 +394,11 @@ export function calcControlFinancialMetrics(
     return sum + Math.round((p.amount * providerFeePct) / 100);
   }, 0);
 
-  const refundsTotal = payments
+  const refundsTotal = livePayments
     .filter((p) => p.type === "refund" && p.status !== "failed")
     .reduce((sum, p) => sum + p.amount, 0);
 
-  const totalHostPayoutObligations = payments
+  const totalHostPayoutObligations = livePayments
     .filter((p) => p.type === "payout" && p.status !== "failed")
     .reduce((sum, p) => sum + p.amount, 0);
 
@@ -397,7 +406,7 @@ export function calcControlFinancialMetrics(
     .filter((r) => r.status === "paid")
     .reduce((sum, r) => sum + r.amount, 0);
 
-  const settledLedgerPayouts = payments
+  const settledLedgerPayouts = livePayments
     .filter((p) => p.type === "payout" && p.status === "success")
     .reduce((sum, p) => sum + p.amount, 0);
 
@@ -407,7 +416,7 @@ export function calcControlFinancialMetrics(
     .filter((r) => r.status === "requested" || r.status === "approved" || r.status === "processing")
     .reduce((sum, r) => sum + r.amount, 0);
 
-  const pendingLedgerPayouts = payments
+  const pendingLedgerPayouts = livePayments
     .filter((p) => p.type === "payout" && p.status === "pending")
     .reduce((sum, p) => sum + p.amount, 0);
 

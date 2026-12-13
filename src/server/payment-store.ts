@@ -64,6 +64,7 @@ export interface PaymentOrderRecord {
   refundRef?: string;
   refundHistory?: RefundRecord[];
   providerPayload?: Record<string, string>;
+  isTest?: boolean;
 }
 
 export interface WebhookEventRecord {
@@ -169,6 +170,7 @@ export interface PaymentStore {
     factory: (existingOrder: PaymentOrderRecord | null) => RefundRecord,
     opts?: { refundIdempotencyKey?: string; orderId?: string },
   ): Promise<{ refund: RefundRecord; duplicate: boolean; order: PaymentOrderRecord | null }>;
+  purgeTestOrders(): Promise<{ ordersRemoved: number }>;
   resetForTests(): Promise<void>;
 }
 
@@ -694,6 +696,37 @@ export function createPaymentStore(customFilePath?: string): PaymentStore {
       });
     },
 
+    async purgeTestOrders(): Promise<{ ordersRemoved: number }> {
+      return runExclusive(async () => {
+        const snap = await loadSnapshotFromDisk();
+        const next = cloneSnapshot(snap);
+        const testOrderIds = new Set<string>();
+        const testBookingIds = new Set<string>();
+        for (const [id, ord] of Object.entries(next.orders)) {
+          if (ord.isTest || id.startsWith("TEST-ORD-")) {
+            testOrderIds.add(id);
+            testBookingIds.add(ord.bookingId);
+            delete next.orders[id];
+          }
+        }
+        for (const [k, oid] of Object.entries(next.idempotencyKeys)) {
+          if (testOrderIds.has(oid)) delete next.idempotencyKeys[k];
+        }
+        for (const [evId, ev] of Object.entries(next.webhookEvents)) {
+          if (testOrderIds.has(ev.orderId)) delete next.webhookEvents[evId];
+        }
+        for (const [rk, rf] of Object.entries(next.refunds)) {
+          if (testBookingIds.has(rf.bookingId) || (rf.orderId && testOrderIds.has(rf.orderId))) {
+            delete next.refunds[rk];
+          }
+        }
+        if (testOrderIds.size > 0) {
+          await saveSnapshotAtomically(next);
+        }
+        return { ordersRemoved: testOrderIds.size };
+      });
+    },
+
     async resetForTests(): Promise<void> {
       return runExclusive(async () => {
         recoveredFromBackup = false;
@@ -783,6 +816,7 @@ function mapSupabaseRowToOrder(row: Record<string, unknown>): PaymentOrderRecord
     ...(row["refund_ref"] ? { refundRef: String(row["refund_ref"]) } : {}),
     ...(Array.isArray(meta.refundHistory) ? { refundHistory: meta.refundHistory } : {}),
     ...(providerFields ? { providerPayload: providerFields } : {}),
+    ...(row["is_test"] ? { isTest: true } : {}),
   };
 }
 
@@ -1014,6 +1048,7 @@ export function createSupabasePaymentStore(): PaymentStore {
         status: fresh.status,
         party: fresh.travelerName,
         webhook_verified: false,
+        is_test: Boolean(fresh.isTest),
         provider_payload: buildProviderPayloadColumn(fresh),
       });
 
@@ -1269,6 +1304,12 @@ export function createSupabasePaymentStore(): PaymentStore {
       );
 
       return { refund, duplicate: false, order: updatedOrder };
+    },
+
+    async purgeTestOrders(): Promise<{ ordersRemoved: number }> {
+      const sb = admin();
+      const { data } = await sb.from("payments").delete().eq("is_test", true).select("id");
+      return { ordersRemoved: Array.isArray(data) ? data.length : 0 };
     },
 
     async resetForTests(): Promise<void> {

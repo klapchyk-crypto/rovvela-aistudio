@@ -38,6 +38,11 @@ export interface IntegrationStatusResponse {
   wayforpayCapabilities?: WayForPayCapabilities;
   supabaseConfigured?: boolean;
   supabaseServerConfigured?: boolean;
+  dbAdminConfigured?: boolean;
+  showDemoListings?: boolean;
+  testModeEnabled?: boolean;
+  livePaymentsEnabled?: boolean;
+  liveChargesActive?: boolean;
   emailConfigured: boolean;
   emailProvider: "resend" | "webhook" | "none";
   payoutApiConfigured: boolean;
@@ -187,6 +192,7 @@ export async function createPaymentOrder(payload: {
   providerFeePct?: number;
   currency: Currency;
   idempotencyKey?: string;
+  isTest?: boolean;
 }): Promise<PaymentCreateResponse> {
   const res = await fetch("/api/payments/create", {
     method: "POST",
@@ -396,3 +402,92 @@ export async function dispatchEmailNotification(payload: {
     };
   }
 }
+
+export async function setUserTesterRemote(
+  userId: string,
+  isTester: boolean,
+): Promise<{ ok: boolean; userId: string; isTester: boolean }> {
+  const res = await fetch("/api/admin/testers", {
+    method: "POST",
+    headers: await buildAuthHeaders(),
+    body: JSON.stringify({ userId, isTester }),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    userId?: string;
+    isTester?: boolean;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || "Не вдалося оновити права тестувальника");
+  }
+  return { ok: true, userId: data.userId ?? userId, isTester: Boolean(data.isTester) };
+}
+
+export async function updatePlatformModesRemote(patch: {
+  showDemoListings?: boolean;
+  testModeEnabled?: boolean;
+  livePaymentsEnabled?: boolean;
+}): Promise<{
+  ok: boolean;
+  showDemoListings: boolean;
+  testModeEnabled: boolean;
+  livePaymentsEnabled: boolean;
+}> {
+  const res = await fetch("/api/admin/platform-modes", {
+    method: "POST",
+    headers: await buildAuthHeaders(),
+    body: JSON.stringify(patch),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    showDemoListings?: boolean;
+    testModeEnabled?: boolean;
+    livePaymentsEnabled?: boolean;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || "Не вдалося оновити режими платформи");
+  }
+  return {
+    ok: true,
+    showDemoListings: data.showDemoListings !== false,
+    testModeEnabled: data.testModeEnabled !== false,
+    livePaymentsEnabled: data.livePaymentsEnabled === true,
+  };
+}
+
+export interface TestCleanupResult {
+  ok: boolean;
+  deleted: {
+    payment_transactions: number;
+    payments: number;
+    bookings: number;
+    notifications: number;
+    listings: number;
+    sandboxOrders: number;
+  };
+}
+
+export async function cleanupTestDataRemote(): Promise<TestCleanupResult> {
+  const res = await fetch("/api/admin/test-data/cleanup", {
+    method: "POST",
+    headers: await buildAuthHeaders(),
+  });
+  const data = (await res.json()) as Partial<TestCleanupResult> & { error?: string };
+  if (!res.ok || !data.deleted) {
+    throw new Error(data.error || "Не вдалося очистити тестові дані");
+  }
+  return {
+    ok: true,
+    deleted: {
+      payment_transactions: Number(data.deleted.payment_transactions ?? 0),
+      payments: Number(data.deleted.payments ?? 0),
+      bookings: Number(data.deleted.bookings ?? 0),
+      notifications: Number(data.deleted.notifications ?? 0),
+      listings: Number(data.deleted.listings ?? 0),
+      sandboxOrders: Number(data.deleted.sandboxOrders ?? 0),
+    },
+  };
+}
+

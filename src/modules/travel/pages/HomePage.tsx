@@ -9,7 +9,13 @@ import { AMENITY_LABELS, CATEGORIES, CATEGORY_MAP } from "@/modules/shared/catal
 import { money, plural, toISODate } from "@/modules/shared/format";
 import { bookingIssue } from "@/modules/shared/booking-rules";
 import { isVisibleToTravelers } from "@/modules/shared/rules";
-import { getLockedBookingsForAvailability, useApp, useBookingLocks } from "@/modules/shared/store";
+import {
+  canUseTestMode,
+  getLockedBookingsForAvailability,
+  useApp,
+  useAuthSession,
+  useBookingLocks,
+} from "@/modules/shared/store";
 import type { Listing } from "@/modules/shared/types";
 import {
   defaultRadiusForSettlement,
@@ -437,13 +443,18 @@ export function HomePage() {
     };
   }, [activeLocation, activeRadiusKm]);
 
+  const session = useAuthSession();
+  const showDemo = app.settings.showDemoListings !== false;
+  const allowTest = canUseTestMode(app, session);
+
   const results = useMemo(() => {
     const rawNeedle = (search.q ?? "").replace(/область/gi, "").trim();
     const foldedNeedle = rawNeedle ? foldCyrillic(rawNeedle) : "";
     const activeNameFold = activeLocation ? foldCyrillic(activeLocation.name) : "";
 
     return app.listings.filter((l) => {
-      if (!isVisibleToTravelers(l, app.disabledCategories, disabledRegions)) return false;
+      if (!isVisibleToTravelers(l, app.disabledCategories, disabledRegions, showDemo, allowTest))
+        return false;
       if (search.cat && l.category !== search.cat) return false;
       if (search.max && l.price > search.max) return false;
       if (search.guests && l.guests < search.guests) return false;
@@ -496,6 +507,8 @@ export function HomePage() {
     app.regions,
     app.disabledCategories,
     disabledRegions,
+    showDemo,
+    allowTest,
     search,
     selectedAmenities,
     selectedFeatures,
