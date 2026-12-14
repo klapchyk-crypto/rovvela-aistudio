@@ -2023,20 +2023,30 @@ export const hostPause = (id: string, pause: boolean) => {
   }
 };
 
-export const deleteListing = (id: string) => {
+export const deleteListing = (id: string): Promise<void> => {
   assertCommercialWriteAllowed();
+  let asAdmin = Boolean(authSession.isAdmin);
+  let removed = false;
   setState((s) => {
     const target = s.listings.find((x) => x.id === id);
     if (!target) return s;
     assertCanManageListing(s, target);
-    return { ...s, listings: s.listings.filter((l) => l.id !== id) };
+    asAdmin = isAdminActor(s);
+    removed = true;
+    return {
+      ...s,
+      listings: s.listings.filter((l) => l.id !== id),
+      favorites: s.favorites.filter((fid) => fid !== id),
+    };
   });
-  if (canWriteSupabase()) {
-    void persistDeleteListing(id).catch((err) => {
+  if (removed && canWriteSupabase()) {
+    return persistDeleteListing(id, { asAdmin }).catch(async (err) => {
       reportAsyncError(err, "Не вдалося видалити об'єкт");
-      void refreshFromSupabase();
+      await refreshFromSupabase();
+      throw err;
     });
   }
+  return Promise.resolve();
 };
 
 export const toggleBlockedDate = (id: string, date: string, reason?: string) => {

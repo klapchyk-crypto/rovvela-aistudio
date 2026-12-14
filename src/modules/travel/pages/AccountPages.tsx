@@ -79,7 +79,6 @@ import { NotificationsPanel } from "@/modules/shared/ui/notifications-panel";
 import {
   Avatar,
   BookingStatusPill,
-  DemoTag,
   Empty,
   Field,
   inputClass,
@@ -155,7 +154,7 @@ function TravelerOnly({ children }: { children: ReactNode }) {
     return (
       <Empty
         title="Увійдіть у профіль"
-        text="Авторизуйтеся за електронною поштою або через Google, Apple чи Facebook (Supabase Auth), щоб керувати своїми бронюваннями, обраним і профілем."
+        text="Авторизуйтеся за електронною поштою або через Google, Apple чи Facebook, щоб керувати своїми бронюваннями, обраним і профілем."
         action={
           <div className="flex flex-wrap justify-center gap-2">
             <Button asChild>
@@ -224,7 +223,7 @@ export function FavoritesPage() {
         title="Обране"
         description={
           session.uid
-            ? "Об'єкти, які ви зберегли у своєму обліковому записі Supabase."
+            ? "Об'єкти, які ви зберегли у своєму обліковому записі."
             : "Об'єкти, які ви зберегли в цьому браузері."
         }
       />
@@ -707,7 +706,7 @@ export function ProfilePage() {
               title="Останні сповіщення"
               maxItems={5}
             />
-            <Panel title="Особисті дані" action={<DemoTag>Supabase профіль</DemoTag>}>
+            <Panel title="Особисті дані">
               <form
                 className="grid gap-4 sm:grid-cols-2"
                 onSubmit={(e) => {
@@ -1215,8 +1214,7 @@ export function LoginPage() {
   return (
     <TravelShell>
       <div className="mx-auto max-w-3xl py-4">
-        <DemoTag>Supabase Auth</DemoTag>
-        <h1 className="mt-3 text-3xl font-semibold">
+        <h1 className="text-3xl font-semibold">
           {session.passwordRecovery
             ? "Встановлення нового пароля"
             : session.uid
@@ -1638,7 +1636,7 @@ export function LoginPage() {
             </div>
             {providers?.loaded && (!googleAvailable || !appleAvailable || !facebookAvailable) && (
               <p className="mt-2.5 text-xs text-muted-foreground">
-                Поточний стан Supabase Auth:{" "}
+                Доступні способи входу:{" "}
                 {[
                   googleAvailable ? "Google — активний" : null,
                   appleAvailable ? "Apple — активний" : null,
@@ -1659,7 +1657,7 @@ export function LoginPage() {
                 <div>
                   <p className="font-semibold">Первинне наповнення бази даних</p>
                   <p className="text-xs text-muted-foreground">
-                    Перенесіть 42 демонстраційні об'єкти у Supabase PostgreSQL.
+                    Перенесіть 7 демонстраційних об'єктів у базу даних.
                   </p>
                 </div>
                 <Button

@@ -22,7 +22,7 @@ import {
   useAuthSession,
 } from "../store";
 import type { Role } from "../types";
-import { DemoTag, Logo } from "./primitives";
+import { Logo } from "./primitives";
 import { EmailVerificationCard } from "./email-verification-card";
 import { RoleMenu } from "./role-menu";
 
@@ -153,7 +153,7 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
           <Logo sub={product} />
           <h1 className="mt-6 text-xl font-semibold">Увійдіть для доступу до {product}</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Авторизуйтеся через Email, Google, Apple або Facebook (Supabase Auth), щоб керувати об'єктами, бронюваннями та налаштуваннями.
+            Авторизуйтеся через Email, Google, Apple або Facebook, щоб керувати об'єктами, бронюваннями та налаштуваннями.
           </p>
           <div className="mt-5 flex flex-col gap-2">
             <Button asChild className="w-full">
@@ -390,16 +390,15 @@ export function DashboardShell({ product, home, role, nav, topbar, children }: P
             <Menu />
           </Button>
           <div className="flex min-w-0 flex-1 items-center gap-2">{topbar}</div>
-          <DemoTag className="hidden sm:inline-flex">Supabase · тестові оплати</DemoTag>
           <RoleMenu compact />
         </header>
         <main className="mx-auto w-full max-w-[1400px] animate-fade px-3 py-5 sm:px-5 sm:py-6">
           {session.isAdmin && session.dbSeeded === false && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ember/50 bg-ember/10 p-4 text-sm">
               <div>
-                <p className="font-semibold">База даних Supabase ще порожня</p>
+                <p className="font-semibold">База даних ще порожня</p>
                 <p className="text-xs text-muted-foreground">
-                  Зараз відображаються локальні демо-дані. Натисніть кнопку або запустіть SQL-міграцію, щоб перенести всі 42 об'єкти у Supabase PostgreSQL.
+                  Зараз відображаються локальні демо-дані. Натисніть кнопку або запустіть SQL-міграцію, щоб перенести 7 демонстраційних об'єктів у базу даних.
                 </p>
               </div>
               <Button

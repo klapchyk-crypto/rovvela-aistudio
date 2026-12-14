@@ -388,7 +388,11 @@ export function HostListings() {
                     const hasActive = app.bookings.some(
                       (b) =>
                         b.listingId === l.id &&
-                        (b.status === "pending" || b.status === "confirmed"),
+                        !b.isTest &&
+                        (b.status === "pending" ||
+                          b.status === "confirmed" ||
+                          b.status === "checked_in" ||
+                          b.status === "awaiting_stay_confirmation"),
                     );
                     if (hasActive) {
                       toast.error(
@@ -402,8 +406,13 @@ export function HostListings() {
                       confirmLabel: "Видалити",
                       destructive: true,
                       onConfirm: () => {
-                        deleteListing(l.id);
-                        toast.success("Об'єкт видалено");
+                        void deleteListing(l.id)
+                          .then(() => toast.success("Об'єкт видалено"))
+                          .catch((err) =>
+                            toast.error(
+                              err instanceof Error ? err.message : "Не вдалося видалити об'єкт",
+                            ),
+                          );
                       },
                     });
                   }}

@@ -8,7 +8,7 @@
     "start": "node .output/server/index.mjs",
     "build": "vite build",
     "build:dev": "vite build --mode development",
-    "build:pages": "vite build --config vite.pages.config.ts",
+    "build:pages": "vite build --mode production --config vite.pages.config.ts",
     "preview": "vite preview",
     "preview:pages": "vite preview --config vite.pages.config.ts",
     "lint": "eslint .",

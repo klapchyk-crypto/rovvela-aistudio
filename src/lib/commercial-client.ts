@@ -118,7 +118,7 @@ async function buildAuthHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
-const IS_STATIC_SPA = import.meta.env["VITE_STATIC_SPA"] === "true";
+const IS_STATIC_SPA = import.meta.env.VITE_STATIC_SPA === "true";
 
 export async function fetchIntegrationsStatus(): Promise<IntegrationStatusResponse | null> {
   if (IS_STATIC_SPA) return null;

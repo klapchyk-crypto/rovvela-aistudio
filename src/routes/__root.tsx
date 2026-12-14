@@ -17,7 +17,7 @@ import { getAppBasePath, resolvePublicAssetUrl, SITE_BRAND } from "@/lib/site-co
 import { toast } from "sonner";
 import { initSupabaseSync, onSaveError } from "@/modules/shared/store";
 
-const IS_STATIC_SPA = import.meta.env["VITE_STATIC_SPA"] === "true";
+const IS_STATIC_SPA = import.meta.env.VITE_STATIC_SPA === "true";
 
 function NotFoundComponent() {
   return (

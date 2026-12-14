@@ -140,18 +140,45 @@ describe("ROVELA NEXT — Supabase + Netlify Production Migration Verification",
     ).toBeNull();
   });
 
-  it("preserves all 42 demo listings (33 showcase demo) in both seed.ts and SQL migration with valid rovela-demo:// photo resolution", () => {
+  it("curates 7 geographically diverse Ukrainian demo listings in seed.ts and verifies migration 0013 cleanup, admin delete RPC, security_invoker view, and clean UI badges", () => {
     const seed = buildSeed();
-    expect(seed.listings).toHaveLength(42);
+    expect(seed.listings).toHaveLength(7);
     expect(seed.listings.every((l) => l.isDemo === true)).toBe(true);
-    const showcase = seed.listings.filter((l) => l.status === "published");
-    expect(showcase).toHaveLength(33);
+    expect(seed.listings.every((l) => l.status === "published")).toBe(true);
+    const uniqueRegions = new Set(seed.listings.map((l) => l.region));
+    expect(uniqueRegions.size).toBe(7);
 
+    // Historical seed migration 0005 remains intact for chronological Supabase history,
+    // while migration 0013 safely prunes excess is_demo=true rows down to the 7 curated stays.
     const seedSql = readMigration("202604120005_seed_demo_listings.sql");
-    const listingInserts = seedSql.match(/insert into public\.listings\b/gi) ?? [];
-    expect(listingInserts).toHaveLength(42);
     expect(seedSql).toContain("'demo'");
     expect(seedSql).toContain("rovela-demo://");
+
+    const cleanupSql = readMigration("202604130013_cleanup_demo_admin_delete_and_view_security.sql");
+    expect(cleanupSql).toMatch(/create or replace function public\.admin_delete_listing_safe/i);
+    expect(cleanupSql).toMatch(/if not public\.is_admin\(\)/i);
+    expect(cleanupSql).toMatch(/with\s*\(\s*security_invoker\s*=\s*true\s*\)/i);
+    expect(cleanupSql).toMatch(/create or replace function public\.get_public_host_profiles/i);
+    expect(cleanupSql).toMatch(/where is_demo = true\s+and not \(id = any\(v_keep_ids\)\)/i);
+    expect(existsSync(path.join(ROOT, "docs", "SUPABASE_CLEANUP_AUDIT.sql"))).toBe(true);
+
+    // Verify user-facing UI shells no longer display technical "Supabase · тестові оплати" badges
+    const dashboardShell = readFileSync(
+      path.join(ROOT, "src", "modules", "shared", "ui", "dashboard-shell.tsx"),
+      "utf8",
+    );
+    expect(dashboardShell).not.toContain("Supabase · тестові оплати");
+    const accountPages = readFileSync(
+      path.join(ROOT, "src", "modules", "travel", "pages", "AccountPages.tsx"),
+      "utf8",
+    );
+    expect(accountPages).not.toContain("Supabase профіль");
+    expect(accountPages).not.toContain("<DemoTag>Supabase Auth</DemoTag>");
+
+    // Verify GitHub Pages redirect URLs are registered in supabase/config.toml
+    const supabaseConfig = readFileSync(path.join(ROOT, "supabase", "config.toml"), "utf8");
+    expect(supabaseConfig).toContain("https://klapchyk-crypto.github.io/rovvela-aistudio/**");
+    expect(supabaseConfig).toContain("https://klapchyk-crypto.github.io/rovvela-aistudio/auth/callback");
 
     // Verify rovela-demo:// URLs resolve to real Vite asset URLs and HTTPS URLs pass through unchanged
     const resolvedDemo = resolveListingPhotoUrl("rovela-demo://villa1");

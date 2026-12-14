@@ -1401,10 +1401,33 @@ export async function persistListing(
   }
 }
 
-export async function persistDeleteListing(id: string): Promise<void> {
+export async function persistDeleteListing(
+  id: string,
+  opts?: { asAdmin?: boolean },
+): Promise<void> {
   const client = getClient();
+  if (opts?.asAdmin) {
+    const rpcRes = await client.rpc("admin_delete_listing_safe", {
+      p_listing_id: id,
+    });
+    if (!rpcRes.error) return;
+    const isMissingRpc =
+      /admin_delete_listing_safe|PGRST202|Could not find the function/i.test(
+        rpcRes.error.message,
+      );
+    if (!isMissingRpc) {
+      throw new Error(rpcRes.error.message);
+    }
+  }
   const { error } = await client.from("listings").delete().eq("id", id);
-  if (error) throw new Error(error.message);
+  if (error) {
+    if (error.code === "23503" || /foreign key constraint|violates foreign key/i.test(error.message)) {
+      throw new Error(
+        "Неможливо видалити об'єкт напряму: у базі даних є пов'язані бронювання або комісії. Застосуйте SQL-міграцію 0013 у Supabase SQL Editor та повторіть видалення.",
+      );
+    }
+    throw new Error(error.message);
+  }
 }
 
 /**
