@@ -156,6 +156,8 @@ let seed: AppState | null = null;
 let state: AppState | null = null;
 let loaded = false;
 let liveUnsub: (() => void) | null = null;
+let activeLiveChannelKey = "";
+let lastAuthSyncKey: string | null = null;
 let syncInitialized = false;
 let activeAuthUser: SupabaseAuthUser | null = null;
 let refreshSeq = 0;
@@ -536,16 +538,24 @@ export async function refreshFromSupabase() {
       };
       emitAuth();
 
-      liveUnsub?.();
-      liveUnsub = null;
-      if (loadedData.dbSeeded && userSnapshot.emailVerified) {
-        liveUnsub = subscribeLiveUpdates(userSnapshot.uid, loadedData.isAdmin, () => {
-          void refreshFromSupabase();
-        });
-      } else if (loadedData.dbSeeded) {
-        liveUnsub = subscribePublicCatalogUpdates(() => {
-          void refreshFromSupabase();
-        });
+      const desiredChannelKey = !loadedData.dbSeeded
+        ? ""
+        : userSnapshot.emailVerified
+          ? `live:${userSnapshot.uid}:${loadedData.isAdmin ? "1" : "0"}`
+          : "public";
+      if (activeLiveChannelKey !== desiredChannelKey) {
+        liveUnsub?.();
+        liveUnsub = null;
+        activeLiveChannelKey = desiredChannelKey;
+        if (loadedData.dbSeeded && userSnapshot.emailVerified) {
+          liveUnsub = subscribeLiveUpdates(userSnapshot.uid, loadedData.isAdmin, () => {
+            void refreshFromSupabase();
+          });
+        } else if (loadedData.dbSeeded) {
+          liveUnsub = subscribePublicCatalogUpdates(() => {
+            void refreshFromSupabase();
+          });
+        }
       }
     } else {
       const pub = await loadPublicCatalog();
@@ -585,10 +595,13 @@ export async function refreshFromSupabase() {
           favorites: guestFavs,
           draft: null,
         }));
-        liveUnsub?.();
-        liveUnsub = subscribePublicCatalogUpdates(() => {
-          void refreshFromSupabase();
-        });
+        if (activeLiveChannelKey !== "public") {
+          liveUnsub?.();
+          activeLiveChannelKey = "public";
+          liveUnsub = subscribePublicCatalogUpdates(() => {
+            void refreshFromSupabase();
+          });
+        }
       } else {
         setState((prev) => ({ ...prev, role: null, favorites: guestFavs }));
       }
@@ -612,6 +625,7 @@ export function initSupabaseSync(): () => void {
   if (typeof window === "undefined") return () => {};
   if (syncInitialized) return () => {};
   syncInitialized = true;
+  lastAuthSyncKey = null;
 
   const unsubAuth = subscribeAuthState((user, _session, event) => {
     activeAuthUser = user;
@@ -622,11 +636,22 @@ export function initSupabaseSync(): () => void {
     if (!user) {
       liveUnsub?.();
       liveUnsub = null;
+      activeLiveChannelKey = "";
       if (authSession.passwordRecovery) {
         authSession = { ...authSession, passwordRecovery: false };
         emitAuth();
       }
     }
+    const authKey = user
+      ? `${user.uid}:${user.emailVerified ? "1" : "0"}:${user.email ?? ""}`
+      : "anon";
+    const isRoutineDuplicate =
+      lastAuthSyncKey === authKey &&
+      (event === "INITIAL_SESSION" || event === "TOKEN_REFRESHED");
+    if (isRoutineDuplicate) {
+      return;
+    }
+    lastAuthSyncKey = authKey;
     void refreshFromSupabase();
   });
 
@@ -634,6 +659,8 @@ export function initSupabaseSync(): () => void {
     unsubAuth();
     liveUnsub?.();
     liveUnsub = null;
+    activeLiveChannelKey = "";
+    lastAuthSyncKey = null;
     syncInitialized = false;
   };
 }

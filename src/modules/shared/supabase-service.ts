@@ -7,6 +7,7 @@ import {
 import { addDays, toISODate } from "./format";
 import { DEFAULT_LEGAL_DOCS } from "./legal-defaults";
 import { resolveListingPhotoUrl } from "./photos";
+import { pickBestProfileRow } from "./rules";
 import { buildSeed } from "./seed";
 import type {
   AppNotification,
@@ -763,7 +764,7 @@ export async function loadPublicCatalog(): Promise<PublicCatalogLoadResult> {
   const [settingsRes, listingsRes, photosRes, amenitiesRes, seasonalRes, availRes, reviewsRes, hostsRes] =
     await Promise.all([
       client.from("platform_settings").select("*").eq("id", "platform").maybeSingle(),
-      client.from("listings").select("*").in("status", ["published", "demo"]).neq("status", "deleted"),
+      client.from("listings").select("*").in("status", ["published", "demo"]),
       client.from("listing_photos").select("*"),
       client.from("listing_amenities").select("*"),
       client.from("seasonal_prices").select("*"),
@@ -818,30 +819,15 @@ export async function loadAuthenticatedUserData(
   const client = getClient();
 
   // Look up existing profile by auth_user_id or id without .maybeSingle() (avoids PGRST116 if legacy duplicates exist)
-  const pickBestRow = (rows: Record<string, unknown>[]): Record<string, unknown> | null => {
-    if (!rows.length) return null;
-    const sorted = [...rows].sort((a, b) => {
-      const aAdmin = a["role"] === "admin" && a["status"] !== "blocked" ? 0 : 1;
-      const bAdmin = b["role"] === "admin" && b["status"] !== "blocked" ? 0 : 1;
-      if (aAdmin !== bAdmin) return aAdmin - bAdmin;
-      const aUid = a["auth_user_id"] === authUser.uid ? 0 : 1;
-      const bUid = b["auth_user_id"] === authUser.uid ? 0 : 1;
-      if (aUid !== bUid) return aUid - bUid;
-      const aId = a["id"] === authUser.uid ? 0 : 1;
-      const bId = b["id"] === authUser.uid ? 0 : 1;
-      return aId - bId;
-    });
-    return sorted[0] ?? null;
-  };
-
   const existingRes = await client
     .from("profiles")
     .select("*")
     .or(`auth_user_id.eq.${authUser.uid},id.eq.${authUser.uid}`)
     .limit(5);
 
-  let profileRow: Record<string, unknown> | null = pickBestRow(
+  let profileRow: Record<string, unknown> | null = pickBestProfileRow(
     (existingRes.data ?? []) as Record<string, unknown>[],
+    authUser.uid,
   );
 
   if (!profileRow) {
@@ -1064,13 +1050,20 @@ export function subscribePublicCatalogUpdates(
   const client = getSupabaseBrowserClient();
   if (!client) return () => {};
 
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const debounced = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => onRefresh(), 350);
+  };
+
   const channel: RealtimeChannel = client
     .channel("rovela-public-catalog")
-    .on("postgres_changes", { event: "*", schema: "public", table: "listings" }, () => onRefresh())
-    .on("postgres_changes", { event: "*", schema: "public", table: "availability" }, () => onRefresh())
+    .on("postgres_changes", { event: "*", schema: "public", table: "listings" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "availability" }, debounced)
     .subscribe();
 
   return () => {
+    if (timer) clearTimeout(timer);
     void client.removeChannel(channel);
   };
 }

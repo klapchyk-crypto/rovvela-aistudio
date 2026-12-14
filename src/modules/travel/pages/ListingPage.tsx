@@ -159,7 +159,13 @@ function Gallery({ photos, title }: { photos: string[]; title: string }) {
                 aria-label={`Перейти до фото ${i + 1}`}
                 className={`h-14 w-20 shrink-0 overflow-hidden rounded-md border-2 ${i === current ? "border-ember" : "border-transparent opacity-60"}`}
               >
-                <img src={p} alt="" className="size-full object-cover" />
+                <img
+                  src={p}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  className="size-full object-cover"
+                />
               </button>
             ))}
           </div>

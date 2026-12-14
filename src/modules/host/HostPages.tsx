@@ -2919,7 +2919,13 @@ export function HostSettings() {
             <div className="flex items-center gap-4">
               <div className="relative size-16 shrink-0 overflow-hidden rounded-full border bg-muted">
                 {avatarUrl ? (
-                  <img src={avatarUrl} alt={name || "Аватар"} className="size-full object-cover" />
+                  <img
+                    src={avatarUrl}
+                    alt={name || "Аватар"}
+                    loading="lazy"
+                    decoding="async"
+                    className="size-full object-cover"
+                  />
                 ) : (
                   <div className="grid size-full place-items-center text-muted-foreground">
                     <UserIcon className="size-7" />

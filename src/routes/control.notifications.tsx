@@ -1,5 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ControlNotifications } from "@/modules/control/ControlPages";
+import { lazyRoute } from "@/modules/shared/ui/lazy-route";
+
+const ControlNotifications = lazyRoute(
+  () => import("@/modules/control/ControlPages"),
+  "ControlNotifications",
+);
 
 export const Route = createFileRoute("/control/notifications")({
   head: () => ({

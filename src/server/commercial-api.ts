@@ -672,7 +672,15 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
   }
 
   if (path.startsWith("/api/payments/status/") && method === "GET") {
-    const orderId = decodeURIComponent(path.slice("/api/payments/status/".length));
+    let orderId = "";
+    try {
+      orderId = decodeURIComponent(path.slice("/api/payments/status/".length)).trim();
+    } catch {
+      return json({ error: "Некоректний ідентифікатор замовлення" }, 400);
+    }
+    if (!orderId || orderId.length > 128 || /[\r\n\0]/.test(orderId)) {
+      return json({ error: "Некоректний ідентифікатор замовлення" }, 400);
+    }
     const order = await store.getOrder(orderId);
     if (!order) {
       return json({ error: "Платіжне замовлення не знайдено" }, 404);
@@ -1274,7 +1282,21 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         });
       }
 
-      const resp = await fetch(process.env["PAYOUT_API_URL"]!, {
+      const payoutUrlRaw = process.env["PAYOUT_API_URL"]!;
+      let payoutUrlObj: URL;
+      try {
+        payoutUrlObj = new URL(payoutUrlRaw);
+      } catch {
+        return json({ error: "Некоректний формат PAYOUT_API_URL на сервері" }, 500);
+      }
+      if (
+        payoutUrlObj.protocol !== "https:" ||
+        /^(169\.254\.|127\.|10\.|192\.168\.|localhost$)/i.test(payoutUrlObj.hostname)
+      ) {
+        return json({ error: "PAYOUT_API_URL має використовувати безпечний HTTPS-адрес" }, 500);
+      }
+
+      const resp = await fetch(payoutUrlObj.toString(), {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -1344,21 +1366,45 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         text: string;
         event: string;
       };
-      if (!body.subject || !body.text) {
+      const cleanSubject = String(body.subject ?? "")
+        .replace(/[\r\n]+/g, " ")
+        .trim()
+        .slice(0, 200);
+      const cleanText = String(body.text ?? "").trim().slice(0, 4000);
+      const cleanEvent = String(body.event ?? "notification")
+        .replace(/[^a-zA-Z0-9_.:-]/g, "")
+        .slice(0, 80);
+      if (!cleanSubject || !cleanText) {
         return json({ error: "Потрібні тема та текст повідомлення" }, 400);
       }
 
       const resendKey = process.env["RESEND_API_KEY"]?.trim();
       const webhookUrl = process.env["EMAIL_WEBHOOK_URL"]?.trim();
       const fromAddress = process.env["EMAIL_FROM"]?.trim() || SITE_EMAILS.defaultFrom;
+      const cleanTo = String(body.to ?? "").replace(/[\r\n]+/g, "").trim();
+      const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanTo) && cleanTo.length <= 254;
 
-      if (!body.to || !body.to.includes("@")) {
+      if (!cleanTo || !isValidEmail) {
         return json({
           delivered: false,
           emailStatus: "not_applicable",
           provider: "none",
-          note: "Отримувач не має електронної пошти для надсилання.",
+          note: "Отримувач не має коректної електронної пошти для надсилання.",
         });
+      }
+
+      // Prevent open email-relay abuse when a live mail provider is configured:
+      // non-admin / non-host callers may only trigger emails to their own verified email address.
+      if (
+        (resendKey || webhookUrl) &&
+        !caller.isAdmin &&
+        !caller.canHost &&
+        caller.email.toLowerCase() !== cleanTo.toLowerCase()
+      ) {
+        return json(
+          { error: "Надсилання листів стороннім отримувачам обмежено політикою безпеки" },
+          403,
+        );
       }
 
       if (resendKey) {
@@ -1370,9 +1416,9 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
           },
           body: JSON.stringify({
             from: fromAddress,
-            to: [body.to],
-            subject: body.subject,
-            text: body.text,
+            to: [cleanTo],
+            subject: cleanSubject,
+            text: cleanText,
           }),
         });
         if (!res.ok) {
@@ -1392,15 +1438,37 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
       }
 
       if (webhookUrl) {
-        const res = await fetch(webhookUrl, {
+        let parsedWebhook: URL;
+        try {
+          parsedWebhook = new URL(webhookUrl);
+        } catch {
+          return json({
+            delivered: false,
+            emailStatus: "failed",
+            provider: "webhook",
+            note: "Некоректний EMAIL_WEBHOOK_URL у конфігурації сервера.",
+          });
+        }
+        if (
+          parsedWebhook.protocol !== "https:" ||
+          /^(169\.254\.|127\.|10\.|192\.168\.|localhost$)/i.test(parsedWebhook.hostname)
+        ) {
+          return json({
+            delivered: false,
+            emailStatus: "failed",
+            provider: "webhook",
+            note: "EMAIL_WEBHOOK_URL має вказувати на зовнішній HTTPS-endpoint.",
+          });
+        }
+        const res = await fetch(parsedWebhook.toString(), {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             from: fromAddress,
-            to: body.to,
-            subject: body.subject,
-            text: body.text,
-            event: body.event,
+            to: cleanTo,
+            subject: cleanSubject,
+            text: cleanText,
+            event: cleanEvent,
           }),
         });
         if (!res.ok) {

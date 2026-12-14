@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { buildCanonicalUrl } from "@/lib/site-config";
-import { LegalDocPage } from "@/modules/shared/pages/LegalPages";
+import { lazyRoute } from "@/modules/shared/ui/lazy-route";
+
+const LegalDocPage = lazyRoute(() => import("@/modules/shared/pages/LegalPages"), "LegalDocPage");
 
 export const Route = createFileRoute("/legal/$slug")({
   head: ({ params }) => {

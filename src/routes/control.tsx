@@ -1,5 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { ControlLayout } from "@/modules/control/ControlLayout";
+import { lazyRoute } from "@/modules/shared/ui/lazy-route";
+
+const ControlLayout = lazyRoute(
+  () => import("@/modules/control/ControlLayout"),
+  "ControlLayout",
+);
 
 export const Route = createFileRoute("/control")({
   head: () => ({ meta: [

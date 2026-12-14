@@ -1,5 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { PaymentCheckoutPage } from "@/modules/travel/pages/PaymentCheckoutPage";
+import { lazyRoute } from "@/modules/shared/ui/lazy-route";
+
+const PaymentCheckoutPage = lazyRoute(
+  () => import("@/modules/travel/pages/PaymentCheckoutPage"),
+  "PaymentCheckoutPage",
+);
 
 export const Route = createFileRoute("/pay/$orderId")({
   head: () => ({

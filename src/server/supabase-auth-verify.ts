@@ -1,3 +1,4 @@
+import { pickBestProfileRow } from "../modules/shared/rules";
 import { getPgAdmin } from "./pg-admin";
 import {
   getPublicSupabaseRuntimeConfig,
@@ -35,26 +36,6 @@ interface RawProfileRow {
   status?: string | null;
   is_tester?: boolean | null;
   can_host?: boolean | null;
-}
-
-/**
- * Deterministically picks the authoritative profile row when matching by auth_user_id or id:
- * prioritizes active admin rows first, then exact auth_user_id match, then id match.
- */
-function pickBestProfileRow(rows: RawProfileRow[], uid: string): RawProfileRow | null {
-  if (!rows.length) return null;
-  const sorted = [...rows].sort((a, b) => {
-    const aAdmin = a.role === "admin" && a.status !== "blocked" ? 0 : 1;
-    const bAdmin = b.role === "admin" && b.status !== "blocked" ? 0 : 1;
-    if (aAdmin !== bAdmin) return aAdmin - bAdmin;
-    const aUid = a.auth_user_id === uid ? 0 : 1;
-    const bUid = b.auth_user_id === uid ? 0 : 1;
-    if (aUid !== bUid) return aUid - bUid;
-    const aId = a.id === uid ? 0 : 1;
-    const bId = b.id === uid ? 0 : 1;
-    return aId - bId;
-  });
-  return sorted[0] ?? null;
 }
 
 function normalizeResolvedProfile(row: RawProfileRow | null): {

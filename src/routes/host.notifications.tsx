@@ -1,5 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { HostNotifications } from "@/modules/host/HostPages";
+import { lazyRoute } from "@/modules/shared/ui/lazy-route";
+
+const HostNotifications = lazyRoute(
+  () => import("@/modules/host/HostPages"),
+  "HostNotifications",
+);
 
 export const Route = createFileRoute("/host/notifications")({
   head: () => ({

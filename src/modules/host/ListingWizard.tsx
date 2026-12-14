@@ -933,6 +933,8 @@ export function ListingWizard() {
                           <img
                             src={p}
                             alt={`Фото ${i + 1}`}
+                            loading="lazy"
+                            decoding="async"
                             className="size-full object-cover"
                             draggable={false}
                           />
@@ -1346,6 +1348,8 @@ export function ListingWizard() {
                     <img
                       src={form.photos[0]}
                       alt="Попередній перегляд"
+                      loading="lazy"
+                      decoding="async"
                       className="aspect-[4/3] h-full w-full object-cover"
                     />
                   ) : (

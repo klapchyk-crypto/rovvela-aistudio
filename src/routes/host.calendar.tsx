@@ -1,5 +1,7 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { HostCalendar } from "@/modules/host/HostPages";
+import { lazyRoute } from "@/modules/shared/ui/lazy-route";
+
+const HostCalendar = lazyRoute(() => import("@/modules/host/HostPages"), "HostCalendar");
 export const Route = createFileRoute("/host/calendar")({
   head: () => ({ meta: [
     { title: "Календар — ROVVELA HOST" },

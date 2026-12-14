@@ -260,3 +260,33 @@ export const DECISIONS: Record<
   block: { status: "blocked", action: "Об'єкт заблоковано", label: "Заблокувати", needsReason: true },
   restore: { status: "published", action: "Публікацію відновлено", label: "Відновити публікацію", needsReason: false },
 };
+
+export interface ProfileLookupRowLike {
+  id?: string | null;
+  auth_user_id?: string | null;
+  role?: string | null;
+  status?: string | null;
+}
+
+/**
+ * Deterministically selects the authoritative profile row when matching by `auth_user_id` or `id`:
+ * active admin rows take priority first, then exact `auth_user_id` match, then `id` match.
+ */
+export function pickBestProfileRow<T extends ProfileLookupRowLike>(
+  rows: readonly T[],
+  uid: string,
+): T | null {
+  if (!rows.length) return null;
+  const sorted = [...rows].sort((a, b) => {
+    const aAdmin = a.role === "admin" && a.status !== "blocked" ? 0 : 1;
+    const bAdmin = b.role === "admin" && b.status !== "blocked" ? 0 : 1;
+    if (aAdmin !== bAdmin) return aAdmin - bAdmin;
+    const aUid = a.auth_user_id === uid ? 0 : 1;
+    const bUid = b.auth_user_id === uid ? 0 : 1;
+    if (aUid !== bUid) return aUid - bUid;
+    const aId = a.id === uid ? 0 : 1;
+    const bId = b.id === uid ? 0 : 1;
+    return aId - bId;
+  });
+  return sorted[0] ?? null;
+}

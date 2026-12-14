@@ -1,6 +1,8 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { buildCanonicalUrl } from "@/lib/site-config";
-import { AboutPage } from "@/modules/travel/pages/AboutPage";
+import { lazyRoute } from "@/modules/shared/ui/lazy-route";
+
+const AboutPage = lazyRoute(() => import("@/modules/travel/pages/AboutPage"), "AboutPage");
 
 export const Route = createFileRoute("/about")({
   head: () => {
