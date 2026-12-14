@@ -5,36 +5,71 @@ import { Button } from '@/components/ui/button';
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from '@/components/ui/dialog';
 import {
   cleanupTestDataRemote,
-  dispatchPayoutToProvider,
   fetchIntegrationsStatus,
   setUserTesterRemote,
+  triggerAutomationRunRemote,
   updatePlatformModesRemote,
   type IntegrationStatusResponse,
 } from '@/lib/commercial-client';
-import { CATEGORIES, STATUS_LABELS, ROLE_LABELS, BOOKING_LABELS, AMENITY_LABELS } from '../shared/catalog';
-import { addDays, money, fmtDateTime, MONTHS_FULL, toISODate } from '../shared/format';
+import {
+  CATEGORIES,
+  STATUS_LABELS,
+  ROLE_LABELS,
+  BOOKING_LABELS,
+  AMENITY_LABELS,
+  COMMISSION_STATUS_LABELS,
+  DIRECT_PAYMENT_METHOD_LABELS,
+  HOST_PAYMENT_STATUS_LABELS,
+} from '../shared/catalog';
+import { addDays, fmtDate, money, fmtDateTime, MONTHS_FULL, toISODate } from '../shared/format';
 import {
   buildFinancialReportCsv,
-  calcControlFinancialMetrics,
+  calcControlCommissionMetrics,
+  calcHostCommissionSummary,
   resolveEffectiveCommissionPct,
-  resolveProviderFeePct,
 } from '../shared/pricing';
 import * as store from '../shared/store';
 import { DECISIONS, type Decision } from '../shared/rules';
-import type { CategoryId, Listing, User, Booking, Payment, PayoutRequest, Review, Ticket, Settings } from '../shared/types';
+import type {
+  CategoryId,
+  CommissionEntry,
+  Listing,
+  User,
+  Booking,
+  Payment,
+  PayoutRequest,
+  Review,
+  Ticket,
+  Settings,
+} from '../shared/types';
 import { DataTable } from '../shared/ui/data-table';
 import { ConfirmDialog, type PendingAction } from '../shared/ui/confirm';
 import { TrendChart } from '../shared/ui/charts';
-import { PageHeader, StatCard, ListingStatusPill, BookingStatusPill, Field, inputClass, KV, Empty, Panel } from '../shared/ui/primitives';
+import {
+  PageHeader,
+  StatCard,
+  ListingStatusPill,
+  BookingStatusPill,
+  CommissionStatusPill,
+  Field,
+  inputClass,
+  KV,
+  Empty,
+  Panel,
+} from '../shared/ui/primitives';
 
 export function ControlOverview() {
   const app = store.useApp();
-  const activeBookings = app.bookings.filter((b) => b.status !== "cancelled" && !b.isTest);
+  const activeBookings = app.bookings.filter(
+    (b) => b.status !== "cancelled" && b.status !== "rejected" && b.status !== "no_show" && !b.isTest,
+  );
   const totalViews = app.listings.reduce((s, l) => s + l.views, 0);
   const conversion = totalViews > 0 ? ((app.bookings.length / totalViews) * 100).toFixed(2) : "0.00";
-  const pendingPayouts = (app.payoutRequests ?? []).filter(
-    (r) => r.status === "requested" || r.status === "approved",
-  ).length;
+  const commMetrics = calcControlCommissionMetrics(
+    app.bookings,
+    app.commissionEntries ?? [],
+    app.commissionPayments ?? [],
+  );
 
   const byMonth = new Map<string, { bookings: number; turnover: number }>();
   for (const b of activeBookings) {
@@ -63,7 +98,7 @@ export function ControlOverview() {
     <>
       <PageHeader
         title="Огляд платформи"
-        description="Реальні показники ROVVELA NEXT з бази Supabase PostgreSQL у реальному часі."
+        description="Реальні показники ROVVELA NEXT: об'єкти, бронювання, підтвердження проживань та комісія власників."
       />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Об'єкти" value={app.listings.length} />
@@ -72,19 +107,21 @@ export function ControlOverview() {
           value={app.listings.filter((l) => l.status === "moderation").length}
         />
         <StatCard label="Користувачі" value={app.users.length} />
-        <StatCard label="Бронювання" value={app.bookings.length} hint={`Конверсія: ${conversion}%`} />
+        <StatCard
+          label="Бронювання"
+          value={app.bookings.length}
+          hint={`Конверсія: ${conversion}% · Спірні: ${commMetrics.disputedBookingsCount}`}
+        />
       </div>
       <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <Button variant="outline" asChild>
           <Link to="/control/moderation">Перевірити об'єкти</Link>
         </Button>
         <Button variant="outline" asChild>
-          <Link to="/control/payments">Запити на виплату: {pendingPayouts}</Link>
+          <Link to="/control/payments">Борг по комісії: {money(commMetrics.totalDebt)}</Link>
         </Button>
         <Button variant="outline" asChild>
-          <Link to="/control/reviews">
-            Скарги: {app.reviews.filter((r) => r.status === "flagged").length}
-          </Link>
+          <Link to="/control/bookings">Спірні бронювання: {commMetrics.disputedBookingsCount}</Link>
         </Button>
         <Button variant="outline" asChild>
           <Link to="/control/support">
@@ -93,16 +130,25 @@ export function ControlOverview() {
         </Button>
       </div>
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <StatCard label="Власники" value={app.users.filter((u) => u.role === "host").length} />
-        <StatCard label="Мандрівники" value={app.users.filter((u) => u.role === "traveler").length} />
+        <StatCard
+          label="Нараховано комісій"
+          value={money(commMetrics.totalAccrued)}
+          hint="Лише за завершені проживання"
+        />
+        <StatCard
+          label="Отримано комісій"
+          value={money(commMetrics.totalReceived)}
+          hint="Підтверджені перекази власників"
+        />
+        <StatCard
+          label="Поточний борг власників"
+          value={money(commMetrics.totalDebt)}
+          hint={`Прострочено: ${money(commMetrics.totalOverdue)}`}
+        />
         <StatCard
           label="Активні оголошення"
           value={app.listings.filter((l) => l.status === "published").length}
-        />
-        <StatCard
-          label="Оборот бронювань"
-          value={money(activeBookings.reduce((s, b) => s + b.total, 0))}
-          hint={`Комісія ROVVELA: ${money(activeBookings.reduce((s, b) => s + b.commission, 0))}`}
+          hint={`Власників: ${app.users.filter((u) => u.role === "host").length} · Мандрівників: ${app.users.filter((u) => u.role === "traveler").length}`}
         />
       </div>
       <div className="mt-5">
@@ -166,7 +212,24 @@ export function ControlUsers() {
   const [id, setId] = useState("");
   const [action, setAction] = useState<PendingAction | null>(null);
   const [testerBusy, setTesterBusy] = useState(false);
+  const [hostRateInput, setHostRateInput] = useState("");
   const u = app.users.find((x) => x.id === id);
+
+  useEffect(() => {
+    if (u) {
+      setHostRateInput(typeof u.commissionOverridePct === "number" ? String(u.commissionOverridePct) : "");
+    }
+  }, [u]);
+
+  const getHostSummary = (target: User) => {
+    const entries = (app.commissionEntries ?? []).filter(
+      (c) => c.hostId === target.id || (target.uid && c.hostUid === target.uid),
+    );
+    const bookings = app.bookings.filter(
+      (b) => b.hostId === target.id || (target.uid && b.hostUid === target.uid),
+    );
+    return calcHostCommissionSummary(bookings, entries);
+  };
 
   const toggleTester = async (target: User) => {
     const next = !target.isTester;
@@ -189,7 +252,10 @@ export function ControlUsers() {
 
   return (
     <>
-      <PageHeader title="Користувачі" />
+      <PageHeader
+        title="Користувачі та власники"
+        description="Керування ролями, індивідуальними комісіями власників, боргами, прийнятими угодами та обмеженням нових бронювань."
+      />
       <DataTable<User>
         rows={app.users}
         getId={(x) => x.id}
@@ -211,12 +277,12 @@ export function ControlUsers() {
             ],
           },
           {
-            key: "tester",
-            label: "TEST MODE",
-            get: (x) => (x.role === "admin" || x.isTester ? "yes" : "no"),
+            key: "restricted",
+            label: "Обмеження бронювань",
+            get: (x) => (x.newBookingsRestricted ? "yes" : "no"),
             options: [
-              { value: "yes", label: "Дозволено (Admin / Tester)" },
-              { value: "no", label: "Звичайний" },
+              { value: "yes", label: "Нові бронювання обмежено" },
+              { value: "no", label: "Без обмежень" },
             ],
           },
         ]}
@@ -233,12 +299,44 @@ export function ControlUsers() {
                     TESTER
                   </span>
                 )}
+                {x.newBookingsRestricted && (
+                  <span className="ml-1.5 rounded bg-destructive/15 px-1.5 py-0.5 text-[10px] font-semibold text-destructive">
+                    ОБМЕЖЕНО
+                  </span>
+                )}
                 <br />
                 <span className="text-xs text-muted-foreground">{x.email}</span>
               </span>
             ),
           },
           { key: "role", header: "Роль", cell: (x) => ROLE_LABELS[x.role] },
+          {
+            key: "commission",
+            header: "Комісія / Борг / Угода",
+            cell: (x) => {
+              if (x.role !== "host" && !x.hostTermsVersion) return "—";
+              const hs = getHostSummary(x);
+              return (
+                <div className="text-xs">
+                  <p>
+                    Ставка:{" "}
+                    <strong>
+                      {typeof x.commissionOverridePct === "number"
+                        ? `${x.commissionOverridePct}% (інд.)`
+                        : `${app.settings.commissionPct}%`}
+                    </strong>
+                    {x.hostTermsVersion ? ` · Угода v${x.hostTermsVersion}` : " · Без угоди"}
+                  </p>
+                  {hs.currentDebt > 0 && (
+                    <p className={hs.overdueDebt > 0 ? "text-destructive" : "text-muted-foreground"}>
+                      Борг: {money(hs.currentDebt)}
+                      {hs.overdueDebt > 0 ? ` (прострочено ${money(hs.overdueDebt)})` : ""}
+                    </p>
+                  )}
+                </div>
+              );
+            },
+          },
           {
             key: "status",
             header: "Доступ",
@@ -259,72 +357,170 @@ export function ControlUsers() {
         <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogTitle>{u?.name}</DialogTitle>
           <DialogDescription>Профіль користувача</DialogDescription>
-          {u && (
-            <>
-              <KV k="Email">{u.email}</KV>
-              <KV k="Телефон">{u.phone}</KV>
-              <KV k="Місто">{u.city}</KV>
-              <KV k="TEST MODE">
-                {u.role === "admin"
-                  ? "Увімкнено (Адміністратор)"
-                  : u.isTester
-                    ? "Дозволено (Тестувальник)"
-                    : "Вимкнено"}
-              </KV>
-              <KV k="Об’єкти">
-                {app.listings.filter((l) => l.hostId === u.id || (u.uid && l.hostUid === u.uid)).length}
-              </KV>
-              <KV k="Бронювання">
-                {
-                  app.bookings.filter(
-                    (b) =>
-                      b.travelerId === u.id ||
-                      b.hostId === u.id ||
-                      (u.uid && (b.travelerUid === u.uid || b.hostUid === u.uid)),
-                  ).length
-                }
-              </KV>
-              <div className="flex flex-wrap gap-2">
-                {u.role !== "admin" && (
-                  <Button
-                    variant="outline"
-                    disabled={testerBusy}
-                    onClick={() => void toggleTester(u)}
-                  >
-                    {u.isTester ? "Вимкнути TEST MODE" : "Дозволити TEST MODE"}
-                  </Button>
+          {u && (() => {
+            const hostSummary = getHostSummary(u);
+            const isHost =
+              u.role === "host" ||
+              app.listings.some((l) => l.hostId === u.id || (u.uid && l.hostUid === u.uid));
+            return (
+              <>
+                <KV k="Email">{u.email}</KV>
+                <KV k="Телефон">{u.phone}</KV>
+                <KV k="Місто">{u.city}</KV>
+                <KV k="TEST MODE">
+                  {u.role === "admin"
+                    ? "Увімкнено (Адміністратор)"
+                    : u.isTester
+                      ? "Дозволено (Тестувальник)"
+                      : "Вимкнено"}
+                </KV>
+                {isHost && (
+                  <>
+                    <KV k="Угода власника">
+                      {u.hostTermsVersion
+                        ? `v${u.hostTermsVersion}${u.hostTermsAcceptedAt ? ` (${fmtDateTime(u.hostTermsAcceptedAt)})` : ""}`
+                        : "Не прийнято"}
+                    </KV>
+                    <KV k="Комісія / Борг">
+                      {typeof u.commissionOverridePct === "number"
+                        ? `${u.commissionOverridePct}% (індивідуальна)`
+                        : `${app.settings.commissionPct}% (базова)`}{" "}
+                      · Борг: {money(hostSummary.currentDebt)} · Прострочено:{" "}
+                      {money(hostSummary.overdueDebt)}
+                    </KV>
+                    <KV k="Нові бронювання">
+                      {u.newBookingsRestricted
+                        ? `Обмежено (${u.restrictionReason || "прострочка комісії"})`
+                        : "Дозволено"}
+                    </KV>
+                    <form
+                      className="flex flex-wrap items-end gap-2 rounded-lg border bg-muted/40 p-3"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        try {
+                          const parsed =
+                            hostRateInput.trim() === "" ? null : Number(hostRateInput);
+                          store.setHostCommissionOverride(u.id, parsed);
+                          toast.success(
+                            parsed === null
+                              ? "Індивідуальну ставку власника скинуто (лише майбутні бронювання)"
+                              : `Встановлено індивідуальну комісію ${parsed}% (лише майбутні бронювання)`,
+                          );
+                        } catch (err) {
+                          toast.error(
+                            err instanceof Error ? err.message : "Не вдалося оновити ставку",
+                          );
+                        }
+                      }}
+                    >
+                      <Field label="Індивідуальна комісія власника, % (порожньо — скинути)">
+                        <input
+                          type="number"
+                          step="0.1"
+                          min={0}
+                          max={50}
+                          className={inputClass}
+                          value={hostRateInput}
+                          onChange={(e) => setHostRateInput(e.target.value)}
+                          placeholder={`Базова: ${app.settings.commissionPct}%`}
+                        />
+                      </Field>
+                      <Button type="submit" size="sm" variant="outline">
+                        Зберегти ставку
+                      </Button>
+                    </form>
+                  </>
                 )}
-                <Button
-                  variant={u.status === "active" ? "destructive" : "default"}
-                  onClick={() =>
-                    setAction({
-                      title: u.status === "active" ? "Заблокувати доступ?" : "Відновити доступ?",
-                      description: u.name,
-                      confirmLabel: "Підтвердити",
-                      ...(u.status === "active" ? { reasonLabel: "Причина блокування" } : {}),
-                      onConfirm: (r) => {
-                        const next = u.status === "active" ? "blocked" : "active";
-                        store.setUserStatus(u.id, next, r);
-                        toast.success(
-                          next === "blocked"
-                            ? "Доступ користувача заблоковано"
-                            : "Доступ користувача відновлено",
-                        );
-                      },
-                    })
+                <KV k="Об’єкти">
+                  {app.listings.filter((l) => l.hostId === u.id || (u.uid && l.hostUid === u.uid)).length}
+                </KV>
+                <KV k="Бронювання">
+                  {
+                    app.bookings.filter(
+                      (b) =>
+                        b.travelerId === u.id ||
+                        b.hostId === u.id ||
+                        (u.uid && (b.travelerUid === u.uid || b.hostUid === u.uid)),
+                    ).length
                   }
-                >
-                  {u.status === "active" ? "Заблокувати" : "Відновити"}
-                </Button>
-              </div>
-              <h3 className="font-semibold">Активність</h3>
-              {u.activity.map((a, i) => (
-                <p key={i} className="border-t py-2 text-sm">
-                  {fmtDateTime(a.at)} · {a.text}
-                </p>
-              ))}
-            </>
-          )}
+                </KV>
+                <div className="flex flex-wrap gap-2">
+                  {isHost && (
+                    <Button
+                      variant={u.newBookingsRestricted ? "default" : "outline"}
+                      onClick={() =>
+                        setAction({
+                          title: u.newBookingsRestricted
+                            ? "Відновити прийом нових бронювань?"
+                            : "Обмежити прийом нових бронювань?",
+                          description: u.newBookingsRestricted
+                            ? `Власник ${u.name} знову зможе приймати нові бронювання.`
+                            : `Нові бронювання для ${u.name} буде заблоковано. Вже підтверджені бронювання залишаться чинними і не скасовуються.`,
+                          confirmLabel: u.newBookingsRestricted ? "Відновити" : "Обмежити",
+                          ...(!u.newBookingsRestricted
+                            ? { reasonLabel: "Причина обмеження (напр., прострочена комісія)" }
+                            : {}),
+                          onConfirm: (reason) => {
+                            store.setHostBookingRestriction(
+                              u.id,
+                              !u.newBookingsRestricted,
+                              reason || undefined,
+                            );
+                            toast.success(
+                              u.newBookingsRestricted
+                                ? "Обмеження нових бронювань знято"
+                                : "Нові бронювання власника обмежено",
+                            );
+                          },
+                        })
+                      }
+                    >
+                      {u.newBookingsRestricted
+                        ? "Відновити нові бронювання"
+                        : "Обмежити нові бронювання"}
+                    </Button>
+                  )}
+                  {u.role !== "admin" && (
+                    <Button
+                      variant="outline"
+                      disabled={testerBusy}
+                      onClick={() => void toggleTester(u)}
+                    >
+                      {u.isTester ? "Вимкнути TEST MODE" : "Дозволити TEST MODE"}
+                    </Button>
+                  )}
+                  <Button
+                    variant={u.status === "active" ? "destructive" : "default"}
+                    onClick={() =>
+                      setAction({
+                        title: u.status === "active" ? "Заблокувати доступ?" : "Відновити доступ?",
+                        description: u.name,
+                        confirmLabel: "Підтвердити",
+                        ...(u.status === "active" ? { reasonLabel: "Причина блокування" } : {}),
+                        onConfirm: (r) => {
+                          const next = u.status === "active" ? "blocked" : "active";
+                          store.setUserStatus(u.id, next, r);
+                          toast.success(
+                            next === "blocked"
+                              ? "Доступ користувача заблоковано"
+                              : "Доступ користувача відновлено",
+                          );
+                        },
+                      })
+                    }
+                  >
+                    {u.status === "active" ? "Заблокувати" : "Відновити"}
+                  </Button>
+                </div>
+                <h3 className="font-semibold">Активність</h3>
+                {u.activity.map((a, i) => (
+                  <p key={i} className="border-t py-2 text-sm">
+                    {fmtDateTime(a.at)} · {a.text}
+                  </p>
+                ))}
+              </>
+            );
+          })()}
         </DialogContent>
       </Dialog>
       <ConfirmDialog action={action} onClose={() => setAction(null)} />
@@ -335,9 +531,45 @@ export function ControlUsers() {
 export function ControlBookings() {
   const app = store.useApp();
   const [action, setAction] = useState<PendingAction | null>(null);
+  const [disputeTarget, setDisputeTarget] = useState<Booking | null>(null);
+  const [resolution, setResolution] = useState<"completed" | "no_show" | "cancelled">("completed");
+  const [resolutionNote, setResolutionNote] = useState("");
+  const [adjustedTotal, setAdjustedTotal] = useState("");
+  const [automationBusy, setAutomationBusy] = useState(false);
+
+  const runAutomationCheck = async () => {
+    setAutomationBusy(true);
+    try {
+      const localRes = store.runStayAndCommissionAutomation();
+      try {
+        await triggerAutomationRunRemote();
+      } catch {
+        // Local check already executed; server cron sync is best-effort when DB admin keys are unset
+      }
+      toast.success(
+        `Перевірку виконано: запитів підтвердження ${localRes.stayConfirmationRequested}, на перевірку ${localRes.escalatedToReview}, прострочено комісій ${localRes.markedOverdue}, нагадувань ${localRes.commissionReminders}`,
+      );
+    } finally {
+      setAutomationBusy(false);
+    }
+  };
+
   return (
     <>
-      <PageHeader title="Бронювання" />
+      <PageHeader
+        title="Бронювання та спірні проживання"
+        description="Автоматичні бронювання, перевірка фактичного проживання, вирішення спорів і запуск перевірки строків."
+        actions={
+          <Button
+            type="button"
+            variant="outline"
+            disabled={automationBusy}
+            onClick={() => void runAutomationCheck()}
+          >
+            {automationBusy ? "Перевірка..." : "Запустити перевірку строків та нагадувань"}
+          </Button>
+        }
+      />
       <DataTable<Booking>
         rows={app.bookings}
         getId={(b) => b.id}
@@ -387,49 +619,178 @@ export function ControlBookings() {
                     )?.name
                   }
                 </span>
+                {b.disputeReason && (
+                  <p className="mt-0.5 text-xs text-destructive">Спір: {b.disputeReason}</p>
+                )}
               </span>
             ),
           },
           { key: "dates", header: "Дати", sort: (b) => b.from, cell: (b) => `${b.from} — ${b.to}` },
-          { key: "total", header: "Сума", sort: (b) => b.total, cell: (b) => money(b.total) },
-          { key: "status", header: "Статус", cell: (b) => <BookingStatusPill status={b.status} /> },
+          {
+            key: "total",
+            header: "Сума / Пряма оплата",
+            sort: (b) => b.total,
+            cell: (b) => (
+              <div className="text-xs">
+                <p className="font-medium">{money(b.total, b.currency)}</p>
+                <p className="text-muted-foreground">
+                  {DIRECT_PAYMENT_METHOD_LABELS[b.paymentMethod ?? "cash"]} ·{" "}
+                  {HOST_PAYMENT_STATUS_LABELS[b.hostPaymentStatus ?? "awaiting_onsite"]}
+                </p>
+              </div>
+            ),
+          },
+          {
+            key: "status",
+            header: "Статус / Підтвердження",
+            cell: (b) => (
+              <div>
+                <BookingStatusPill status={b.status} />
+                {(b.hostStayConfirmation || b.travelerStayConfirmation) && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Власник: {b.hostStayConfirmation ?? "pending"} · Гість:{" "}
+                    {b.travelerStayConfirmation ?? "pending"}
+                  </p>
+                )}
+              </div>
+            ),
+          },
           {
             key: "action",
-            header: "Змінити",
+            header: "Керування",
             cell: (b) => (
-              <select
-                aria-label={`Статус ${b.id}`}
-                value={b.status}
-                className={inputClass}
-                onChange={(e) => {
-                  const status = e.target.value as Booking["status"];
-                  setAction({
-                    title: "Змінити статус?",
-                    description: b.id + " → " + BOOKING_LABELS[status],
-                    confirmLabel: "Підтвердити",
-                    onConfirm: () => {
-                      try {
-                        store.setBookingStatus(b.id, status);
-                        toast.success(`Статус ${b.id} оновлено`);
-                      } catch (err) {
-                        toast.error(
-                          err instanceof Error ? err.message : "Не вдалося змінити статус",
-                        );
-                      }
-                    },
-                  });
-                }}
-              >
-                {Object.entries(BOOKING_LABELS).map(([s, label]) => (
-                  <option key={s} value={s}>
-                    {label}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {b.status === "needs_review" && (
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setDisputeTarget(b);
+                      setResolution("completed");
+                      setResolutionNote("");
+                      setAdjustedTotal(String(b.total));
+                    }}
+                  >
+                    Вирішити спір
+                  </Button>
+                )}
+                <select
+                  aria-label={`Статус ${b.id}`}
+                  value={b.status}
+                  className={`${inputClass} h-8 w-auto text-xs`}
+                  onChange={(e) => {
+                    const status = e.target.value as Booking["status"];
+                    setAction({
+                      title: "Змінити статус?",
+                      description: b.id + " → " + BOOKING_LABELS[status],
+                      confirmLabel: "Підтвердити",
+                      onConfirm: () => {
+                        try {
+                          store.setBookingStatus(b.id, status);
+                          toast.success(`Статус ${b.id} оновлено`);
+                        } catch (err) {
+                          toast.error(
+                            err instanceof Error ? err.message : "Не вдалося змінити статус",
+                          );
+                        }
+                      },
+                    });
+                  }}
+                >
+                  {Object.entries(BOOKING_LABELS).map(([s, label]) => (
+                    <option key={s} value={s}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </div>
             ),
           },
         ]}
       />
+
+      <Dialog open={!!disputeTarget} onOpenChange={(o) => !o && setDisputeTarget(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogTitle>Вирішення спору {disputeTarget?.id}</DialogTitle>
+          <DialogDescription>
+            Оберіть фінальний статус проживання. Комісія нараховується лише при підтвердженні
+            фактично завершеного проживання.
+          </DialogDescription>
+          {disputeTarget && (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                try {
+                  const adj =
+                    resolution === "completed" &&
+                    adjustedTotal.trim() !== "" &&
+                    Number(adjustedTotal) !== disputeTarget.total
+                      ? Number(adjustedTotal)
+                      : undefined;
+                  store.resolveBookingDispute(disputeTarget.id, resolution, resolutionNote, {
+                    accrueCommission: resolution === "completed",
+                    ...(adj !== undefined ? { adjustedTotal: adj } : {}),
+                  });
+                  setDisputeTarget(null);
+                  toast.success("Рішення адміністратора застосовано");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Не вдалося вирішити спір");
+                }
+              }}
+            >
+              {disputeTarget.disputeReason && (
+                <p className="rounded-lg bg-muted p-3 text-xs">
+                  <strong>Причина перевірки:</strong> {disputeTarget.disputeReason}
+                </p>
+              )}
+              <Field label="Фінальне рішення">
+                <select
+                  className={inputClass}
+                  value={resolution}
+                  onChange={(e) =>
+                    setResolution(e.target.value as "completed" | "no_show" | "cancelled")
+                  }
+                >
+                  <option value="completed">
+                    Проживання відбулося (Завершити й нарахувати комісію)
+                  </option>
+                  <option value="no_show">Незаїзд (без нарахування комісії)</option>
+                  <option value="cancelled">Скасовано (без нарахування комісії)</option>
+                </select>
+              </Field>
+              {resolution === "completed" && (
+                <Field label={`Фактична сума проживання (${disputeTarget.currency})`}>
+                  <input
+                    type="number"
+                    min={1}
+                    className={inputClass}
+                    value={adjustedTotal}
+                    onChange={(e) => setAdjustedTotal(e.target.value)}
+                  />
+                </Field>
+              )}
+              <Field label="Обґрунтування рішення (обов'язково)">
+                <textarea
+                  required
+                  minLength={3}
+                  rows={3}
+                  className={`${inputClass} h-auto py-2`}
+                  value={resolutionNote}
+                  onChange={(e) => setResolutionNote(e.target.value)}
+                  placeholder="Вкажіть підставу рішення для журналу аудиту"
+                />
+              </Field>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setDisputeTarget(null)}>
+                  Скасувати
+                </Button>
+                <Button type="submit">Застосувати рішення</Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
       <ConfirmDialog action={action} onClose={() => setAction(null)} />
     </>
   );
@@ -440,40 +801,47 @@ export function ControlPayments() {
   const [action, setAction] = useState<PendingAction | null>(null);
   const [integrations, setIntegrations] = useState<IntegrationStatusResponse | null>(null);
 
-  // Financial report filters
+  // Filters
   const [period, setPeriod] = useState<"all" | "today" | "week" | "month" | "custom">("all");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [hostFilter, setHostFilter] = useState("");
   const [bookingQuery, setBookingQuery] = useState("");
-  const [statusFilter, setStatusFilter] = useState("");
 
-  // Commission management controls
+  // Commission rates editors (future bookings only)
   const [globalCommPct, setGlobalCommPct] = useState(String(app.settings.commissionPct));
-  const [providerFeeInput, setProviderFeeInput] = useState(
-    String(resolveProviderFeePct(app.settings)),
-  );
   const [catId, setCatId] = useState<CategoryId>(CATEGORIES[0]?.id ?? "house");
   const [catRate, setCatRate] = useState("");
+  const hosts = app.users.filter(
+    (u) =>
+      u.role === "host" ||
+      app.listings.some((l) => l.hostId === u.id || (u.uid && l.hostUid === u.uid)) ||
+      app.bookings.some((b) => b.hostId === u.id || (u.uid && b.hostUid === u.uid)),
+  );
+  const [overrideHostId, setOverrideHostId] = useState(hosts[0]?.id ?? "");
+  const [overrideHostRate, setOverrideHostRate] = useState("");
   const [overrideListingId, setOverrideListingId] = useState(app.listings[0]?.id ?? "");
   const [overrideListingRate, setOverrideListingRate] = useState("");
 
-  // Partial / full refund modal
-  const [refundBookingId, setRefundBookingId] = useState("");
-  const [refundAmountInput, setRefundAmountInput] = useState("");
-  const [refundReasonInput, setRefundReasonInput] = useState("");
-  const [refundCancelBooking, setRefundCancelBooking] = useState(true);
-  const [refundSubmitting, setRefundSubmitting] = useState(false);
+  // Record commission payment modal
+  const [payEntry, setPayEntry] = useState<CommissionEntry | null>(null);
+  const [payAmount, setPayAmount] = useState("");
+  const [payDate, setPayDate] = useState(toISODate(new Date()));
+  const [payRef, setPayRef] = useState("");
+  const [payNote, setPayNote] = useState("");
+
+  // Adjust commission modal
+  const [adjustEntry, setAdjustEntry] = useState<CommissionEntry | null>(null);
+  const [adjustAmount, setAdjustAmount] = useState("");
+  const [adjustReason, setAdjustReason] = useState("");
 
   useEffect(() => {
     void fetchIntegrationsStatus().then((res) => setIntegrations(res));
   }, []);
 
-  const resolvedProviderFeePct = resolveProviderFeePct(app.settings);
   useEffect(() => {
     setGlobalCommPct(String(app.settings.commissionPct));
-    setProviderFeeInput(String(resolvedProviderFeePct));
-  }, [app.settings.commissionPct, resolvedProviderFeePct]);
+  }, [app.settings.commissionPct]);
 
   const today = toISODate(new Date());
   const effectiveFrom =
@@ -493,14 +861,6 @@ export function ControlPayments() {
         ? dateTo
         : "";
 
-  const bookingById = new Map(app.bookings.map((b) => [b.id, b]));
-  const hosts = app.users.filter(
-    (u) =>
-      u.role === "host" ||
-      app.listings.some((l) => l.hostId === u.id || (u.uid && l.hostUid === u.uid)) ||
-      app.bookings.some((b) => b.hostId === u.id || (u.uid && b.hostUid === u.uid)),
-  );
-
   const inDateRange = (iso?: string) => {
     const day = (iso ?? "").slice(0, 10);
     if (!day) return !effectiveFrom && !effectiveTo;
@@ -518,6 +878,20 @@ export function ControlPayments() {
 
   const cleanBookingQuery = bookingQuery.trim().toLowerCase();
 
+  const filteredEntries = (app.commissionEntries ?? []).filter((e) => {
+    if (!inDateRange(e.accruedAt)) return false;
+    if (!matchesHost(e.hostId, e.hostUid)) return false;
+    if (cleanBookingQuery && !e.bookingId.toLowerCase().includes(cleanBookingQuery)) return false;
+    return true;
+  });
+
+  const filteredCommPayments = (app.commissionPayments ?? []).filter((p) => {
+    if (!inDateRange(p.paymentDate)) return false;
+    if (!matchesHost(p.hostId, p.hostUid)) return false;
+    if (cleanBookingQuery && !p.bookingId.toLowerCase().includes(cleanBookingQuery)) return false;
+    return true;
+  });
+
   const filteredBookings = app.bookings.filter((b) => {
     if (!inDateRange(b.createdAt || b.from)) return false;
     if (!matchesHost(b.hostId, b.hostUid)) return false;
@@ -525,115 +899,45 @@ export function ControlPayments() {
     return true;
   });
 
-  const filteredPayments = app.payments.filter((p) => {
-    if (!inDateRange(p.at)) return false;
-    const b = bookingById.get(p.bookingId);
-    if (hostFilter && (!b || !matchesHost(b.hostId, b.hostUid))) return false;
-    if (cleanBookingQuery && !p.bookingId.toLowerCase().includes(cleanBookingQuery)) return false;
-    if (statusFilter && p.status !== statusFilter) return false;
-    return true;
-  });
-
-  const payoutRequests = app.payoutRequests ?? [];
-  const filteredPayouts = payoutRequests.filter((r) => {
-    if (!inDateRange(r.requestedAt)) return false;
-    if (!matchesHost(r.hostId, r.hostUid)) return false;
-    return true;
-  });
-
-  const providerFeePct = resolveProviderFeePct(app.settings);
-  const metrics = calcControlFinancialMetrics(
+  const commMetrics = calcControlCommissionMetrics(
     filteredBookings,
-    filteredPayments,
-    filteredPayouts,
-    providerFeePct,
+    filteredEntries,
+    filteredCommPayments,
   );
 
-  const refundTargetBooking = refundBookingId
-    ? app.bookings.find((b) => b.id === refundBookingId)
-    : undefined;
-  const refundRemaining = refundTargetBooking
-    ? Math.max(0, refundTargetBooking.total - (refundTargetBooking.refundAmount ?? 0))
-    : 0;
-
-  const openRefundDialog = (bookingId: string) => {
-    const b = app.bookings.find((x) => x.id === bookingId);
-    if (!b) {
-      toast.error("Бронювання не знайдено");
-      return;
-    }
-    const remaining = Math.max(0, b.total - (b.refundAmount ?? 0));
-    if (remaining <= 0 || b.paymentStatus === "refunded") {
-      toast.error("Повне повернення за цим бронюванням вже оформлено");
-      return;
-    }
-    setRefundBookingId(bookingId);
-    setRefundAmountInput(String(remaining));
-    setRefundReasonInput("");
-    setRefundCancelBooking(true);
-  };
-
-  const handleRefundSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!refundTargetBooking) return;
-    setRefundSubmitting(true);
-    try {
-      const amt = Number(refundAmountInput);
-      const isFull = amt >= refundRemaining;
-      const res = await store.adminIssueRefund(
-        refundTargetBooking.id,
-        amt,
-        refundReasonInput,
-        { cancelBooking: isFull ? true : refundCancelBooking },
-      );
-      toast.success(
-        `${res.isFullRefund ? "Повне" : "Часткове"} повернення ${money(res.refundAmount, refundTargetBooking.currency ?? "UAH")} для ${refundTargetBooking.id} підтверджено (${res.refundRef})`,
-      );
-      setRefundBookingId("");
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не вдалося виконати повернення через WebFP");
-    } finally {
-      setRefundSubmitting(false);
-    }
-  };
-
-  const handleExportCsv = () => {
+  const handleExportCommissionsCsv = () => {
     const headers = [
-      "ID операції",
-      "Дата",
+      "ID нарахування",
       "Бронювання",
-      "Тип",
-      "Сума",
+      "Власник",
+      "Об'єкт",
+      "Сума проживання",
+      "Ставка %",
+      "Нараховано комісії",
+      "Сплачено",
+      "Борг",
       "Валюта",
+      "Строк сплати",
       "Статус",
-      "Контрагент",
-      "Провайдер",
-      "Режим",
-      "Order ID",
-      "Комісія %",
-      "Комісія провайдера",
-      "Чистий дохід ROVVELA",
     ];
-    const rows = filteredPayments.map((p) => {
-      const b = bookingById.get(p.bookingId);
-      const commPct = b ? (b.commissionPct ?? app.settings.commissionPct) : "";
-      const pFee = b && p.type === "payment" ? (b.providerFee ?? Math.round((p.amount * providerFeePct) / 100)) : "";
-      const netRev = b && p.type === "commission" ? (b.netPlatformRevenue ?? p.amount - Math.round((b.total * providerFeePct) / 100)) : "";
+    const rows = filteredEntries.map((e) => {
+      const hostName =
+        app.users.find((u) => u.id === e.hostId || (e.hostUid && u.uid === e.hostUid))?.name ??
+        e.hostId;
+      const listingTitle = app.listings.find((l) => l.id === e.listingId)?.title ?? e.listingId;
       return [
-        p.id,
-        p.at,
-        p.bookingId,
-        p.type,
-        p.amount,
-        p.currency ?? "UAH",
-        p.status,
-        p.party,
-        p.provider ?? "",
-        p.mode ?? "",
-        p.orderId ?? "",
-        commPct,
-        pFee,
-        netRev,
+        e.id,
+        e.bookingId,
+        hostName,
+        listingTitle,
+        e.bookingTotal,
+        e.commissionPct,
+        e.commissionAmount,
+        e.paidAmount,
+        Math.max(0, e.commissionAmount - e.paidAmount),
+        e.currency,
+        e.dueAt,
+        COMMISSION_STATUS_LABELS[e.status],
       ];
     });
     const csv = buildFinancialReportCsv(headers, rows);
@@ -641,110 +945,47 @@ export function ControlPayments() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `rovvela-finances-${today}.csv`;
+    a.download = `rovvela-commissions-${today}.csv`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
-    toast.success(`Експортовано ${rows.length} фінансових записів у CSV`);
-  };
-
-  const handleConfirmPayout = async (req: PayoutRequest) => {
-    try {
-      const dispatch = await dispatchPayoutToProvider({
-        payoutRequestId: req.id,
-        amount: req.amount,
-        currency: req.currency,
-        method: req.method,
-        destination: req.destination,
-        ...(req.okpo ? { okpo: req.okpo } : {}),
-        recipientName: req.recipientName,
-      });
-      if (dispatch.dispatched && dispatch.transferRef) {
-        store.processPayoutRequest(req.id, "paid", {
-          transferRef: dispatch.transferRef,
-          mode: "provider_api",
-          note: "Автоматичний переказ через платіжний API",
-        });
-        toast.success(`Виплату ${req.id} виконано через API (${dispatch.transferRef})`);
-        return;
-      }
-      setAction({
-        title: `Підтвердити ручний банківський переказ ${req.id}?`,
-        description: `${dispatch.message ?? "Введіть реальний номер банківської квитанції або ID транзакції."} Сума: ${money(req.amount, req.currency)} → ${req.destination} (${req.recipientName}).`,
-        confirmLabel: "Підтвердити виплату",
-        reasonLabel: "Номер банківського переказу / квитанції (обов'язково)",
-        onConfirm: (transferRef) => {
-          try {
-            store.processPayoutRequest(req.id, "paid", {
-              transferRef,
-              mode: "manual_bank",
-            });
-            toast.success(`Виплату ${req.id} позначено виконаною`);
-          } catch (err) {
-            toast.error(err instanceof Error ? err.message : "Помилка підтвердження виплати");
-          }
-        },
-      });
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не вдалося перевірити шлюз виплат");
-    }
+    toast.success(`Експортовано ${rows.length} нарахувань комісії у CSV`);
   };
 
   const categoryOverrides = Object.entries(app.settings.categoryCommissions ?? {}).filter(
     ([, val]) => typeof val === "number",
   );
+  const hostOverrides = hosts.filter((h) => typeof h.commissionOverridePct === "number");
   const listingOverrides = app.listings.filter(
     (l) => typeof l.commissionOverridePct === "number",
   );
+  const rateHistory = app.commissionRateHistory ?? [];
+  const legacyPayments = app.payments ?? [];
+  const legacyPayouts = app.payoutRequests ?? [];
 
   return (
     <>
       <PageHeader
-        title="Фінанси, оплати та виплати"
-        description="Автоматичний облік оплат WebFP (WayForPay), комісій ROVVELA, еквайрингу, повернень і виплат власникам."
+        title="Фінанси та комісії ROVVELA"
+        description="Облік комісії власників за фактично завершені проживання, гнучкі ставки на майбутні бронювання, підтвердження отриманих переказів та контроль простроченої заборгованості."
       />
+
       {integrations && (
         <div className="mb-5 rounded-xl border bg-card p-4 text-sm">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <p className="font-semibold">
-                Платіжний провайдер:{" "}
-                <span className="uppercase">{integrations.activeProvider}</span> (
-                {integrations.paymentMode === "live"
-                  ? "Комерційний Live"
-                  : integrations.activeProvider === "wayforpay"
-                    ? "Тестовий режим WebFP / WayForPay"
-                    : "Тестовий Sandbox"}
-                )
+                Модель розрахунків: пряма оплата проживання власнику + комісія ROVVELA
               </p>
               <p className="mt-1 text-xs text-muted-foreground">{integrations.notice}</p>
-              {integrations.wayforpayWebhookUrl && (
-                <p className="mt-1 font-mono text-[11px] text-muted-foreground">
-                  Webhook URL: {integrations.wayforpayWebhookUrl}
-                </p>
-              )}
             </div>
             <div className="flex flex-wrap gap-1.5 text-xs">
               <span className="rounded-full bg-secondary px-2.5 py-1">
-                Checkout / Webhook / Refund: Підтримується
+                Онлайн-оплата проживання: Вимкнено
               </span>
               <span className="rounded-full bg-secondary px-2.5 py-1">
-                Split-платежі:{" "}
-                {integrations.wayforpayCapabilities?.splitPayments
-                  ? "Підключено"
-                  : "Потребує окремого договору WayForPay"}
-              </span>
-              <span className="rounded-full bg-secondary px-2.5 py-1">
-                Автовиплати:{" "}
-                {integrations.wayforpayCapabilities?.automatedHostPayouts ||
-                integrations.payoutApiConfigured
-                  ? "Увімкнено (API)"
-                  : "Ручний переказ + № квитанції"}
-              </span>
-              <span className="rounded-full bg-secondary px-2.5 py-1">
-                Реальні списання:{" "}
-                {integrations.liveChargesActive ? "Увімкнено (LIVE)" : "Вимкнено (безпечно)"}
+                Онлайн-оплата комісії власника: Не активовано (резерв)
               </span>
               <span className="rounded-full bg-secondary px-2.5 py-1">
                 Email:{" "}
@@ -759,7 +1000,7 @@ export function ControlPayments() {
 
       {/* Filters & CSV Export */}
       <div className="mb-5 rounded-xl border bg-card p-4">
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
           <Field label="Період">
             <select
               className={inputClass}
@@ -817,109 +1058,76 @@ export function ControlPayments() {
               onChange={(e) => setBookingQuery(e.target.value)}
             />
           </Field>
-          <Field label="Статус операції">
-            <select
-              className={inputClass}
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
+          <div className="flex items-end">
+            <Button
+              type="button"
+              variant="outline"
+              className="w-full"
+              onClick={handleExportCommissionsCsv}
             >
-              <option value="">Усі статуси</option>
-              <option value="success">Виконано</option>
-              <option value="pending">Очікує</option>
-              <option value="failed">Невдало</option>
-            </select>
-          </Field>
-          <div className="flex items-end gap-2">
-            <Button type="button" variant="outline" className="w-full" onClick={handleExportCsv}>
               Експорт CSV
             </Button>
           </div>
         </div>
       </div>
 
-      {/* All 10 Control Financial KPIs */}
+      {/* Commission KPIs */}
       <div className="mb-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
         <StatCard
-          label="Загальна сума оплат"
-          value={money(metrics.totalPaymentsGross)}
-          hint="Успішні оплати гостей"
+          label="Нараховано комісій"
+          value={money(commMetrics.totalAccrued)}
+          hint={`Завершених проживань: ${filteredBookings.filter((b) => b.status === "completed").length}`}
         />
         <StatCard
-          label="Успішні транзакції"
-          value={String(metrics.successfulPaymentsCount)}
-          hint="Підтверджено шлюзом"
+          label="Отримано комісій"
+          value={money(commMetrics.totalReceived)}
+          hint={`Підтверджених оплат: ${filteredCommPayments.length}`}
         />
         <StatCard
-          label="Невдалі транзакції"
-          value={String(metrics.failedPaymentsCount)}
-          hint="Відхилені або скасовані"
-        />
-        <StatCard
-          label="Комісія ROVVELA"
-          value={money(metrics.platformCommission)}
+          label="Поточний борг власників"
+          value={money(commMetrics.totalDebt)}
+          tone="dark"
           hint={`Базова ставка: ${app.settings.commissionPct}%`}
         />
         <StatCard
-          label="Комісія провайдера"
-          value={money(metrics.providerFees)}
-          hint={`Еквайринг: ${providerFeePct}%`}
+          label="Прострочений борг"
+          value={money(commMetrics.totalOverdue)}
+          hint={`Прострочених нарахувань: ${commMetrics.overdueEntriesCount}`}
         />
         <StatCard
-          label="До виплати власникам"
-          value={money(metrics.owedToHosts)}
-          hint="Зобов'язання платформи"
-        />
-        <StatCard
-          label="Виплачено власникам"
-          value={money(metrics.paidOutToHosts)}
-          hint="Підтверджені перекази"
-        />
-        <StatCard
-          label="Очікують виплати"
-          value={money(metrics.pendingPayouts)}
-          hint="Активні запити / зобов'язання"
-        />
-        <StatCard
-          label="Повернення"
-          value={money(metrics.refundsTotal)}
-          hint="Повні та часткові"
-        />
-        <StatCard
-          label="Чистий результат ROVVELA"
-          value={money(metrics.netPlatformResult)}
-          tone="dark"
-          hint="Комісія мінус еквайринг"
+          label="Спірні бронювання"
+          value={String(commMetrics.disputedBookingsCount)}
+          hint="Потребують перевірки"
         />
       </div>
 
-      {/* Commission Management Panel */}
+      {/* Flexible Commission Management Panel (Future Bookings Only) */}
       <div className="mb-6">
-        <Panel title="Управління комісіями ROVVELA">
-          <div className="grid gap-5 lg:grid-cols-3">
-            {/* Global commission & acquiring fee */}
+        <Panel title="Гнучке керування ставками комісії (лише майбутні бронювання)">
+          <p className="mb-4 text-xs text-muted-foreground">
+            Пріоритет застосування ставки: <strong>об&apos;єкт → власник → категорія → глобальна</strong>.
+            Зміна ставки застосовується виключно до нових майбутніх бронювань і ніколи не
+            перераховує вже створені чи завершені бронювання.
+          </p>
+          <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+            {/* Global */}
             <form
               className="space-y-3 rounded-lg border p-3.5"
               onSubmit={(e) => {
                 e.preventDefault();
                 const c = Number(globalCommPct);
-                const pf = Number(providerFeeInput);
                 if (!Number.isFinite(c) || c < 0 || c > 50) {
                   toast.error("Комісія ROVVELA має бути від 0% до 50%");
-                  return;
-                }
-                if (!Number.isFinite(pf) || pf < 0 || pf > 15) {
-                  toast.error("Комісія провайдера має бути від 0% до 15%");
                   return;
                 }
                 store.updateSettings({
                   ...app.settings,
                   commissionPct: Math.round(c * 100) / 100,
-                  providerFeePct: Math.round(pf * 100) / 100,
                 });
-                toast.success("Базову комісію та ставку еквайрингу оновлено");
+                toast.success("Глобальну ставку комісії оновлено (для майбутніх бронювань)");
               }}
             >
-              <p className="text-sm font-semibold">Глобальні ставки</p>
+              <p className="text-sm font-semibold">1. Глобальна ставка</p>
               <Field label="Базова комісія ROVVELA, %">
                 <input
                   type="number"
@@ -932,24 +1140,12 @@ export function ControlPayments() {
                   onChange={(e) => setGlobalCommPct(e.target.value)}
                 />
               </Field>
-              <Field label="Комісія платіжного провайдера, %">
-                <input
-                  type="number"
-                  step="0.1"
-                  min={0}
-                  max={15}
-                  required
-                  className={inputClass}
-                  value={providerFeeInput}
-                  onChange={(e) => setProviderFeeInput(e.target.value)}
-                />
-              </Field>
               <Button type="submit" size="sm">
-                Зберегти глобальні ставки
+                Зберегти глобальну
               </Button>
             </form>
 
-            {/* Per-category override */}
+            {/* Category */}
             <form
               className="space-y-3 rounded-lg border p-3.5"
               onSubmit={(e) => {
@@ -970,10 +1166,10 @@ export function ControlPayments() {
                   categoryCommissions: nextMap,
                 });
                 setCatRate("");
-                toast.success("Комісію для категорії оновлено");
+                toast.success("Комісію категорії оновлено (для майбутніх бронювань)");
               }}
             >
-              <p className="text-sm font-semibold">Комісія для категорії</p>
+              <p className="text-sm font-semibold">2. Ставка для категорії</p>
               <Field label="Категорія житла">
                 <select
                   className={inputClass}
@@ -987,7 +1183,7 @@ export function ControlPayments() {
                   ))}
                 </select>
               </Field>
-              <Field label="Ставка % (порожньо — скинути до базової)">
+              <Field label="Ставка % (порожньо — скинути)">
                 <input
                   type="number"
                   step="0.1"
@@ -1000,10 +1196,10 @@ export function ControlPayments() {
                 />
               </Field>
               <Button type="submit" size="sm" variant="outline">
-                Застосувати для категорії
+                Застосувати категорії
               </Button>
               {categoryOverrides.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1 text-xs">
+                <div className="flex flex-wrap gap-1 pt-1 text-xs">
                   {categoryOverrides.map(([cid, rate]) => (
                     <span key={cid} className="rounded-full bg-secondary px-2 py-0.5">
                       {CATEGORIES.find((c) => c.id === cid)?.label ?? cid}: {rate}%
@@ -1013,7 +1209,71 @@ export function ControlPayments() {
               )}
             </form>
 
-            {/* Per-listing override */}
+            {/* Individual Host */}
+            <form
+              className="space-y-3 rounded-lg border p-3.5"
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!overrideHostId) return;
+                try {
+                  const val = overrideHostRate.trim() === "" ? null : Number(overrideHostRate);
+                  store.setHostCommissionOverride(overrideHostId, val);
+                  setOverrideHostRate("");
+                  toast.success(
+                    val === null
+                      ? "Індивідуальну ставку власника скинуто"
+                      : `Індивідуальну комісію власника встановлено (${val}%)`,
+                  );
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Не вдалося оновити комісію");
+                }
+              }}
+            >
+              <p className="text-sm font-semibold">3. Індивідуальна ставка власника</p>
+              <Field label="Власник">
+                <select
+                  className={inputClass}
+                  value={overrideHostId}
+                  onChange={(e) => setOverrideHostId(e.target.value)}
+                >
+                  {hosts.map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.name} (
+                      {typeof h.commissionOverridePct === "number"
+                        ? `${h.commissionOverridePct}%`
+                        : `${app.settings.commissionPct}%`}
+                      )
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              <Field label="Ставка % (порожньо — скинути)">
+                <input
+                  type="number"
+                  step="0.1"
+                  min={0}
+                  max={50}
+                  placeholder="Напр., 8"
+                  className={inputClass}
+                  value={overrideHostRate}
+                  onChange={(e) => setOverrideHostRate(e.target.value)}
+                />
+              </Field>
+              <Button type="submit" size="sm" variant="outline">
+                Застосувати власнику
+              </Button>
+              {hostOverrides.length > 0 && (
+                <div className="flex flex-wrap gap-1 pt-1 text-xs">
+                  {hostOverrides.map((h) => (
+                    <span key={h.id} className="rounded-full bg-secondary px-2 py-0.5">
+                      {h.name}: {h.commissionOverridePct}%
+                    </span>
+                  ))}
+                </div>
+              )}
+            </form>
+
+            {/* Per-listing */}
             <form
               className="space-y-3 rounded-lg border p-3.5"
               onSubmit={(e) => {
@@ -1033,18 +1293,23 @@ export function ControlPayments() {
                 }
               }}
             >
-              <p className="text-sm font-semibold">Індивідуальна комісія об'єкта</p>
+              <p className="text-sm font-semibold">4. Ставка для об&apos;єкта</p>
               <Field label="Об'єкт">
                 <select
                   className={inputClass}
                   value={overrideListingId}
                   onChange={(e) => setOverrideListingId(e.target.value)}
                 >
-                  {app.listings.map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.title} ({resolveEffectiveCommissionPct(app.settings, l)}%)
-                    </option>
-                  ))}
+                  {app.listings.map((l) => {
+                    const host = app.users.find(
+                      (u) => u.id === l.hostId || (l.hostUid && u.uid === l.hostUid),
+                    );
+                    return (
+                      <option key={l.id} value={l.id}>
+                        {l.title} ({resolveEffectiveCommissionPct(app.settings, l, host)}%)
+                      </option>
+                    );
+                  })}
                 </select>
               </Field>
               <Field label="Ставка % (порожньо — скинути)">
@@ -1053,17 +1318,17 @@ export function ControlPayments() {
                   step="0.1"
                   min={0}
                   max={50}
-                  placeholder="Напр., 8"
+                  placeholder="Напр., 7.5"
                   className={inputClass}
                   value={overrideListingRate}
                   onChange={(e) => setOverrideListingRate(e.target.value)}
                 />
               </Field>
               <Button type="submit" size="sm" variant="outline">
-                Застосувати для об'єкта
+                Застосувати об&apos;єкту
               </Button>
               {listingOverrides.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1 text-xs">
+                <div className="flex flex-wrap gap-1 pt-1 text-xs">
                   {listingOverrides.map((l) => (
                     <span key={l.id} className="rounded-full bg-secondary px-2 py-0.5">
                       {l.title}: {l.commissionOverridePct}%
@@ -1076,136 +1341,118 @@ export function ControlPayments() {
         </Panel>
       </div>
 
+      {/* Commission Accruals Ledger */}
       <div className="mb-6">
-        <Panel title="Запити власників на виплату">
-          {filteredPayouts.length === 0 ? (
+        <Panel title={`Реєстр нарахованих комісій (${filteredEntries.length})`}>
+          {filteredEntries.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Запитів на виплату за обраними фільтрами немає.
+              Нарахувань комісії за обраними фільтрами немає.
             </p>
           ) : (
-            <DataTable<PayoutRequest>
-              rows={filteredPayouts}
-              getId={(r) => r.id}
-              search={(r) => `${r.id} ${r.hostName} ${r.destination} ${r.transferRef}`}
+            <DataTable<CommissionEntry>
+              rows={filteredEntries}
+              getId={(e) => e.id}
+              search={(e) => `${e.id} ${e.bookingId} ${e.hostId} ${e.listingId}`}
               filters={[
                 {
                   key: "status",
                   label: "Статус",
-                  get: (r) => r.status,
-                  options: [
-                    { value: "requested", label: "Запит створено" },
-                    { value: "approved", label: "Схвалено" },
-                    { value: "processing", label: "В обробці" },
-                    { value: "paid", label: "Виплачено" },
-                    { value: "rejected", label: "Відхилено" },
-                  ],
+                  get: (e) => e.status,
+                  options: Object.entries(COMMISSION_STATUS_LABELS).map(([value, label]) => ({
+                    value,
+                    label,
+                  })),
                 },
               ]}
               columns={[
                 {
-                  key: "id",
-                  header: "Запит",
-                  cell: (r) => (
-                    <div>
-                      <p className="font-mono text-xs font-medium">{r.id}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {r.hostName} · {fmtDateTime(r.requestedAt)}
-                      </p>
-                    </div>
-                  ),
-                },
-                {
-                  key: "dest",
-                  header: "Реквізити",
-                  cell: (r) => (
-                    <div className="text-xs">
-                      <p className="font-medium">{r.recipientName}</p>
-                      <p className="font-mono text-muted-foreground">
-                        {r.method.toUpperCase()}: {r.destination}
-                        {r.okpo ? ` · ЄДРПОУ/ІПН ${r.okpo}` : ""}
-                      </p>
-                    </div>
-                  ),
+                  key: "booking",
+                  header: "Бронювання / Власник",
+                  cell: (e) => {
+                    const host = app.users.find(
+                      (u) => u.id === e.hostId || (e.hostUid && u.uid === e.hostUid),
+                    );
+                    const listing = app.listings.find((l) => l.id === e.listingId);
+                    return (
+                      <div>
+                        <p className="font-mono text-xs font-medium">{e.bookingId}</p>
+                        <p className="text-xs text-muted-foreground">
+                          {host?.name ?? e.hostId} · {listing?.title ?? e.listingId}
+                        </p>
+                        {e.adjustmentReason && (
+                          <p className="text-[11px] text-muted-foreground">
+                            Коригування: {e.adjustmentReason}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  },
                 },
                 {
                   key: "amount",
-                  header: "Сума",
-                  sort: (r) => r.amount,
-                  cell: (r) => money(r.amount, r.currency),
+                  header: "Комісія / Залишок",
+                  sort: (e) => e.commissionAmount,
+                  cell: (e) => {
+                    const bal = Math.max(0, e.commissionAmount - e.paidAmount);
+                    return (
+                      <div className="text-xs">
+                        <p className="font-medium tabular">
+                          {money(e.commissionAmount, e.currency)} ({e.commissionPct}%)
+                        </p>
+                        <p className="text-muted-foreground">
+                          Сплачено: {money(e.paidAmount, e.currency)} · Борг:{" "}
+                          <strong>{money(bal, e.currency)}</strong>
+                        </p>
+                      </div>
+                    );
+                  },
+                },
+                {
+                  key: "due",
+                  header: "Строк сплати",
+                  sort: (e) => e.dueAt,
+                  cell: (e) => fmtDate(e.dueAt),
                 },
                 {
                   key: "status",
                   header: "Статус",
-                  cell: (r) => (
-                    <div className="text-xs">
-                      <p className="font-medium">
-                        {
-                          {
-                            requested: "Запит створено",
-                            approved: "Схвалено",
-                            processing: "В обробці",
-                            paid: "Виплачено",
-                            rejected: "Відхилено",
-                          }[r.status]
-                        }
-                      </p>
-                      {r.transferRef && (
-                        <p className="font-mono text-emerald-700 dark:text-emerald-300">
-                          Ref: {r.transferRef}
-                        </p>
-                      )}
-                    </div>
-                  ),
+                  cell: (e) => <CommissionStatusPill status={e.status} />,
                 },
                 {
                   key: "actions",
                   header: "Дії",
-                  cell: (r) => (
-                    <div className="flex flex-wrap gap-1">
-                      {r.status === "requested" && (
+                  cell: (e) => {
+                    const remaining = Math.max(0, e.commissionAmount - e.paidAmount);
+                    return (
+                      <div className="flex flex-wrap gap-1">
+                        {remaining > 0 && e.status !== "cancelled" && (
+                          <Button
+                            size="sm"
+                            onClick={() => {
+                              setPayEntry(e);
+                              setPayAmount(String(remaining));
+                              setPayDate(toISODate(new Date()));
+                              setPayRef("");
+                              setPayNote("");
+                            }}
+                          >
+                            Підтвердити отримання
+                          </Button>
+                        )}
                         <Button
                           size="sm"
                           variant="outline"
                           onClick={() => {
-                            store.processPayoutRequest(r.id, "approved", {
-                              note: "Реквізити перевірено адміністратором",
-                            });
-                            toast.success(`Запит ${r.id} схвалено`);
+                            setAdjustEntry(e);
+                            setAdjustAmount(String(e.commissionAmount));
+                            setAdjustReason("");
                           }}
                         >
-                          Схвалити
+                          Скоригувати
                         </Button>
-                      )}
-                      {(r.status === "requested" ||
-                        r.status === "approved" ||
-                        r.status === "processing") && (
-                        <>
-                          <Button size="sm" onClick={() => void handleConfirmPayout(r)}>
-                            Провести виплату
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              setAction({
-                                title: `Відхилити запит ${r.id}?`,
-                                description: `${r.hostName} — ${money(r.amount, r.currency)}`,
-                                confirmLabel: "Відхилити",
-                                reasonLabel: "Причина відхилення",
-                                destructive: true,
-                                onConfirm: (reason) => {
-                                  store.processPayoutRequest(r.id, "rejected", { note: reason });
-                                  toast.success(`Запит ${r.id} відхилено`);
-                                },
-                              })
-                            }
-                          >
-                            Відхилити
-                          </Button>
-                        </>
-                      )}
-                    </div>
-                  ),
+                      </div>
+                    );
+                  },
                 },
               ]}
             />
@@ -1213,201 +1460,279 @@ export function ControlPayments() {
         </Panel>
       </div>
 
-      <h2 className="mb-3 font-semibold">Журнал платежів, комісій та повернень</h2>
-      <DataTable<Payment>
-        rows={filteredPayments}
-        getId={(p) => p.id}
-        search={(p) => `${p.id} ${p.bookingId} ${p.party} ${p.orderId ?? ""}`}
-        filters={[
-          {
-            key: "type",
-            label: "Тип",
-            get: (p) => p.type,
-            options: [
-              { value: "payment", label: "Оплата" },
-              { value: "commission", label: "Комісія" },
-              { value: "payout", label: "Виплата" },
-              { value: "refund", label: "Повернення" },
-            ],
-          },
-          {
-            key: "lane",
-            label: "Режим",
-            get: (p) => (p.isTest ? "test" : "live"),
-            options: [
-              { value: "live", label: "LIVE" },
-              { value: "test", label: "TEST MODE" },
-            ],
-          },
-          {
-            key: "status",
-            label: "Статус",
-            get: (p) => p.status,
-            options: [
-              { value: "pending", label: "Очікує" },
-              { value: "success", label: "Виконано" },
-              { value: "failed", label: "Невдало" },
-            ],
-          },
-        ]}
-        columns={[
-          {
-            key: "id",
-            header: "Операція",
-            cell: (p) => (
-              <span>
-                <span className="font-mono text-xs">{p.id}</span>
-                {p.isTest && (
-                  <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
-                    TEST
-                  </span>
-                )}
-                {p.mode && (
-                  <span className="ml-1.5 rounded bg-secondary px-1.5 py-0.5 text-[10px] uppercase">
-                    {p.mode}
-                  </span>
-                )}
-                <br />
-                <span className="text-xs text-muted-foreground">
-                  {p.bookingId} · {p.party}
-                </span>
-              </span>
-            ),
-          },
-          {
-            key: "type",
-            header: "Тип",
-            cell: (p) =>
-              ({ payment: "Оплата", commission: "Комісія", refund: "Повернення", payout: "Виплата" })[
-                p.type
-              ],
-          },
-          {
-            key: "amount",
-            header: "Сума",
-            sort: (p) => p.amount,
-            cell: (p) => money(p.amount, p.currency),
-          },
-          {
-            key: "status",
-            header: "Статус",
-            cell: (p) => ({ pending: "Очікує", success: "Виконано", failed: "Невдало" })[p.status],
-          },
-          {
-            key: "action",
-            header: "Дії",
-            cell: (p) => {
-              const booking = bookingById.get(p.bookingId);
-              const canRefund =
-                p.type === "payment" &&
-                p.status === "success" &&
-                booking &&
-                booking.paymentStatus !== "refunded" &&
-                Math.max(0, booking.total - (booking.refundAmount ?? 0)) > 0;
-              return (
-                <div className="flex flex-wrap gap-1">
-                  {p.status === "pending" && (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => store.setPaymentStatus(p.id, "success")}
-                      >
-                        Виконано
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => store.setPaymentStatus(p.id, "failed")}
-                      >
-                        Невдало
-                      </Button>
-                    </>
-                  )}
-                  {canRefund && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => openRefundDialog(p.bookingId)}
-                    >
-                      Повернення
-                    </Button>
-                  )}
-                </div>
-              );
-            },
-          },
-        ]}
-      />
+      {/* Confirmed Commission Receipts & Rate History */}
+      <div className="mb-6 grid gap-5 xl:grid-cols-2">
+        <Panel title={`Підтверджені надходження комісії (${filteredCommPayments.length})`}>
+          {filteredCommPayments.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Підтверджених оплат комісії власниками ще немає.
+            </p>
+          ) : (
+            <div className="divide-y text-sm">
+              {filteredCommPayments.map((p) => {
+                const host = app.users.find(
+                  (u) => u.id === p.hostId || (p.hostUid && u.uid === p.hostUid),
+                );
+                return (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                  >
+                    <div>
+                      <p className="font-medium">
+                        {money(p.amount, p.currency)} ·{" "}
+                        <span className="font-mono text-xs">{p.bookingId}</span>
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {host?.name ?? p.hostId} · Отримано {fmtDate(p.paymentDate)} · Підтвердив{" "}
+                        {p.confirmedBy}
+                      </p>
+                      {p.reference && (
+                        <p className="font-mono text-xs text-emerald-700 dark:text-emerald-300">
+                          Ref: {p.reference}
+                        </p>
+                      )}
+                      {p.note && <p className="text-xs text-muted-foreground">{p.note}</p>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
 
-      {/* Full / Partial Refund Dialog */}
-      <Dialog open={!!refundTargetBooking} onOpenChange={(o) => !o && setRefundBookingId("")}>
+        <Panel title={`Історія змін ставок комісії (${rateHistory.length})`}>
+          {rateHistory.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Зміни глобальної, категорійної, індивідуальної ставки власника чи об&apos;єкта
+              фіксуються тут автоматично.
+            </p>
+          ) : (
+            <div className="divide-y text-sm">
+              {rateHistory.slice(0, 15).map((h) => (
+                <div
+                  key={h.id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                >
+                  <div>
+                    <p className="font-medium">
+                      {h.targetLabel}: {h.oldPct != null ? `${h.oldPct}%` : "базова"} →{" "}
+                      {h.newPct !== null ? `${h.newPct}%` : "базова"}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {h.changedBy} · {fmtDateTime(h.changedAt)}
+                      {h.reason ? ` · ${h.reason}` : ""}
+                    </p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {/* Preserved Historical Financial Archive */}
+      {(legacyPayments.length > 0 || legacyPayouts.length > 0) && (
+        <div className="space-y-4">
+          <h2 className="font-semibold">
+            Архів історичних платіжних операцій та запитів на виплату (тільки читання)
+          </h2>
+          {legacyPayments.length > 0 && (
+            <DataTable<Payment>
+              rows={legacyPayments}
+              getId={(p) => p.id}
+              search={(p) => `${p.id} ${p.bookingId} ${p.party} ${p.orderId ?? ""}`}
+              columns={[
+                {
+                  key: "id",
+                  header: "Операція",
+                  cell: (p) => (
+                    <span>
+                      <span className="font-mono text-xs">{p.id}</span>
+                      <br />
+                      <span className="text-xs text-muted-foreground">
+                        {p.bookingId} · {p.party}
+                      </span>
+                    </span>
+                  ),
+                },
+                {
+                  key: "type",
+                  header: "Тип",
+                  cell: (p) =>
+                    ({ payment: "Оплата", commission: "Комісія", refund: "Повернення", payout: "Виплата" })[
+                      p.type
+                    ],
+                },
+                {
+                  key: "amount",
+                  header: "Сума",
+                  sort: (p) => p.amount,
+                  cell: (p) => money(p.amount, p.currency),
+                },
+                {
+                  key: "status",
+                  header: "Статус",
+                  cell: (p) => ({ pending: "Очікує", success: "Виконано", failed: "Невдало" })[p.status],
+                },
+              ]}
+            />
+          )}
+          {legacyPayouts.length > 0 && (
+            <DataTable<PayoutRequest>
+              rows={legacyPayouts}
+              getId={(r) => r.id}
+              search={(r) => `${r.id} ${r.hostName} ${r.destination}`}
+              columns={[
+                { key: "id", header: "Запит", cell: (r) => `${r.id} · ${r.hostName}` },
+                { key: "amount", header: "Сума", cell: (r) => money(r.amount, r.currency) },
+                { key: "status", header: "Статус", cell: (r) => r.status },
+              ]}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Confirm Received Commission Payment Dialog */}
+      <Dialog open={!!payEntry} onOpenChange={(o) => !o && setPayEntry(null)}>
         <DialogContent className="sm:max-w-md">
-          <DialogTitle>Повернення коштів через WebFP</DialogTitle>
+          <DialogTitle>Підтвердити отримання комісії</DialogTitle>
           <DialogDescription>
-            Повне або часткове повернення за бронюванням {refundTargetBooking?.id}. Операція
-            підтверджується лише після відповіді платіжного шлюзу.
+            Бронювання {payEntry?.bookingId}. Підтримується часткова або повна оплата. Комісія
+            позначається сплаченою лише після фактичного надходження коштів.
           </DialogDescription>
-          {refundTargetBooking && (
-            <form className="space-y-3" onSubmit={(e) => void handleRefundSubmit(e)}>
+          {payEntry && (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                try {
+                  store.recordCommissionPayment(payEntry.id, {
+                    amount: Number(payAmount),
+                    paymentDate: payDate,
+                    reference: payRef,
+                    note: payNote,
+                  });
+                  setPayEntry(null);
+                  toast.success("Надходження комісії підтверджено");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Не вдалося зафіксувати оплату");
+                }
+              }}
+            >
               <div className="rounded-lg bg-muted p-3 text-xs space-y-1">
                 <p>
-                  Оплачено: <strong>{money(refundTargetBooking.total, refundTargetBooking.currency ?? "UAH")}</strong>
+                  Нараховано:{" "}
+                  <strong>{money(payEntry.commissionAmount, payEntry.currency)}</strong>
                 </p>
                 <p>
-                  Вже повернено:{" "}
+                  Вже сплачено: <strong>{money(payEntry.paidAmount, payEntry.currency)}</strong>
+                </p>
+                <p>
+                  Залишок до сплати:{" "}
                   <strong>
-                    {money(refundTargetBooking.refundAmount ?? 0, refundTargetBooking.currency ?? "UAH")}
+                    {money(
+                      Math.max(0, payEntry.commissionAmount - payEntry.paidAmount),
+                      payEntry.currency,
+                    )}
                   </strong>
                 </p>
-                <p>
-                  Доступно до повернення:{" "}
-                  <strong>{money(refundRemaining, refundTargetBooking.currency ?? "UAH")}</strong>
-                </p>
               </div>
-              <Field label={`Сума повернення (${refundTargetBooking.currency ?? "UAH"})`}>
+              <Field label={`Отримана сума (${payEntry.currency})`}>
                 <input
                   type="number"
                   required
                   min={1}
-                  max={refundRemaining}
+                  max={Math.max(1, payEntry.commissionAmount - payEntry.paidAmount)}
                   className={inputClass}
-                  value={refundAmountInput}
-                  onChange={(e) => setRefundAmountInput(e.target.value)}
+                  value={payAmount}
+                  onChange={(e) => setPayAmount(e.target.value)}
                 />
               </Field>
-              <Field label="Причина повернення">
+              <Field label="Дата отримання">
                 <input
+                  type="date"
                   required
                   className={inputClass}
-                  placeholder="Напр., часткова компенсація або скасування за запитом гостя"
-                  value={refundReasonInput}
-                  onChange={(e) => setRefundReasonInput(e.target.value)}
+                  value={payDate}
+                  onChange={(e) => setPayDate(e.target.value)}
                 />
               </Field>
-              {Number(refundAmountInput) < refundRemaining && (
-                <label className="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    className="size-4 accent-primary"
-                    checked={refundCancelBooking}
-                    onChange={(e) => setRefundCancelBooking(e.target.checked)}
-                  />
-                  Скасувати бронювання та звільнити дати
-                </label>
-              )}
-              <div className="flex justify-end gap-2 pt-2">
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={refundSubmitting}
-                  onClick={() => setRefundBookingId("")}
-                >
+              <Field label="Номер квитанції / банківський референс (необов'язково)">
+                <input
+                  className={inputClass}
+                  placeholder="Напр., PB-2026-00419"
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                />
+              </Field>
+              <Field label="Примітка (необов'язково)">
+                <input
+                  className={inputClass}
+                  placeholder="Коментар щодо переказу"
+                  value={payNote}
+                  onChange={(e) => setPayNote(e.target.value)}
+                />
+              </Field>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setPayEntry(null)}>
                   Скасувати
                 </Button>
-                <Button type="submit" disabled={refundSubmitting}>
-                  {refundSubmitting ? "Обробка..." : "Підтвердити повернення"}
+                <Button type="submit">Підтвердити отримання</Button>
+              </div>
+            </form>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Adjust Erroneous Commission Accrual Dialog */}
+      <Dialog open={!!adjustEntry} onOpenChange={(o) => !o && setAdjustEntry(null)}>
+        <DialogContent className="sm:max-w-md">
+          <DialogTitle>Скоригувати нарахування комісії</DialogTitle>
+          <DialogDescription>
+            Бронювання {adjustEntry?.bookingId}. Коригування фіксується в журналі аудиту з
+            обов&apos;язковою причиною та автором.
+          </DialogDescription>
+          {adjustEntry && (
+            <form
+              className="space-y-3"
+              onSubmit={(e) => {
+                e.preventDefault();
+                try {
+                  store.adjustCommissionEntry(adjustEntry.id, Number(adjustAmount), adjustReason);
+                  setAdjustEntry(null);
+                  toast.success("Нарахування комісії скориговано");
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Помилка коригування");
+                }
+              }}
+            >
+              <Field label={`Нова сума комісії (${adjustEntry.currency}, 0 — анулювати)`}>
+                <input
+                  type="number"
+                  required
+                  min={0}
+                  className={inputClass}
+                  value={adjustAmount}
+                  onChange={(e) => setAdjustAmount(e.target.value)}
+                />
+              </Field>
+              <Field label="Обов'язкова причина коригування">
+                <textarea
+                  required
+                  minLength={3}
+                  rows={3}
+                  className={`${inputClass} h-auto py-2`}
+                  placeholder="Напр., помилкове нарахування або підтверджений достроковий виїзд"
+                  value={adjustReason}
+                  onChange={(e) => setAdjustReason(e.target.value)}
+                />
+              </Field>
+              <div className="flex justify-end gap-2">
+                <Button type="button" variant="outline" onClick={() => setAdjustEntry(null)}>
+                  Скасувати
                 </Button>
+                <Button type="submit">Зберегти коригування</Button>
               </div>
             </form>
           )}
@@ -1440,8 +1765,10 @@ export function ControlSettings() {
 
   const patch = (p: Partial<Settings>) => setS((v) => ({ ...v, ...p }));
   const numeric: [keyof Settings, string, number, number][] = [
-    ["commissionPct", "Комісія ROVVELA, %", 0, 50],
-    ["providerFeePct", "Комісія провайдера, %", 0, 15],
+    ["commissionPct", "Базова комісія ROVVELA, %", 0, 50],
+    ["commissionDueDays", "Строк сплати комісії, днів", 1, 90],
+    ["overdueRestrictionDays", "Поріг обмеження при прострочці, днів", 1, 180],
+    ["stayConfirmationWindowDays", "Вікно підтвердження проживання, днів", 1, 30],
     ["minPhotos", "Мінімум фото", 0, 20],
     ["maxPhotos", "Максимум фото", 1, 20],
     ["minDescription", "Мінімум символів опису", 10, 2000],
@@ -1451,7 +1778,7 @@ export function ControlSettings() {
     ["autoFlagComplaints", "Позначати скарги"],
     ["notifyNewListing", "Нові об’єкти"],
     ["notifyComplaint", "Скарги"],
-    ["notifyPayout", "Виплати"],
+    ["notifyPayout", "Нарахування та нагадування по комісії"],
     ["notifyDigest", "Підсумки"],
   ];
 
@@ -1465,7 +1792,7 @@ export function ControlSettings() {
       const payload = {
         showDemoListings: s.showDemoListings !== false,
         testModeEnabled: s.testModeEnabled !== false,
-        livePaymentsEnabled: s.livePaymentsEnabled === true,
+        livePaymentsEnabled: false,
       };
       await updatePlatformModesRemote(payload);
       store.updateSettings(payload);
@@ -1506,7 +1833,7 @@ export function ControlSettings() {
     <>
       <PageHeader title="Налаштування платформи" />
       <Panel
-        title="Режими платформи (DEMO / TEST / LIVE) та очищення тестів"
+        title="Режими платформи (DEMO / TEST) та фінансова модель"
         className="mb-6 max-w-3xl"
       >
         <div className="space-y-3 text-sm">
@@ -1521,7 +1848,7 @@ export function ControlSettings() {
               <strong>Показувати демонстраційні оголошення (DEMO)</strong>
               <span className="block text-xs text-muted-foreground">
                 Вітрина з демонстраційними об’єктами на карті та в каталозі (заборонено для реальних
-                бронювань і оплат).
+                бронювань).
               </span>
             </span>
           </label>
@@ -1535,26 +1862,21 @@ export function ControlSettings() {
             <span>
               <strong>Тестовий режим (TEST MODE)</strong>
               <span className="block text-xs text-muted-foreground">
-                Дозволяє адміністраторам і призначеним тестувальникам перевіряти бронювання та
-                тестові платежі без реальних списань і без впливу на LIVE-дані.
+                Дозволяє адміністраторам і призначеним тестувальникам перевіряти бронювання без
+                впливу на реальні LIVE-дані.
               </span>
             </span>
           </label>
-          <label className="flex items-start gap-2.5">
-            <input
-              type="checkbox"
-              checked={s.livePaymentsEnabled === true}
-              onChange={(e) => patch({ livePaymentsEnabled: e.target.checked })}
-              className="mt-0.5 size-4 accent-primary"
-            />
-            <span>
-              <strong>Реальні списання WebFP (LIVE)</strong>
-              <span className="block text-xs text-muted-foreground">
-                Вимкнено за замовчуванням для безпеки. Вмикайте лише після повного завершення
-                перевірок і підключення бойового мерчанта WayForPay.
-              </span>
-            </span>
-          </label>
+          <div className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
+            <p className="font-semibold text-foreground">
+              Онлайн-оплата проживання вимкнена (livePaymentsEnabled = false)
+            </p>
+            <p className="mt-1">
+              За бізнес-моделлю ROVVELA оплата проживання здійснюється безпосередньо власнику при
+              заселенні. Канал онлайн-оплати комісії власника зарезервовано на майбутнє
+              (hostCommissionOnlinePayEnabled = false).
+            </p>
+          </div>
           <div className="flex flex-wrap items-center gap-2 pt-2">
             <Button type="button" disabled={modesBusy} onClick={() => void saveModes()}>
               {modesBusy ? "Збереження..." : "Зберегти режими"}
@@ -1583,7 +1905,7 @@ export function ControlSettings() {
             toast.error("Мінімум фото не може перевищувати максимум");
             return;
           }
-          store.updateSettings(s);
+          store.updateSettings({ ...s, livePaymentsEnabled: false, providerFeePct: 0 });
           toast.success("Налаштування збережено");
         }}
       >
@@ -1622,8 +1944,17 @@ export function ControlSettings() {
               type="number"
               min={min}
               max={max}
-              step={k === "commissionPct" || k === "providerFeePct" ? 0.1 : 1}
-              value={Number(s[k] ?? (k === "providerFeePct" ? 2 : 0))}
+              step={k === "commissionPct" ? 0.1 : 1}
+              value={Number(
+                s[k] ??
+                  (k === "commissionDueDays"
+                    ? 14
+                    : k === "overdueRestrictionDays"
+                      ? 14
+                      : k === "stayConfirmationWindowDays"
+                        ? 5
+                        : 0),
+              )}
               onChange={(e) => patch({ [k]: Number(e.target.value) })}
               className={inputClass}
             />

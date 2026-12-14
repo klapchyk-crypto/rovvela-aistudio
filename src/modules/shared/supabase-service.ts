@@ -13,11 +13,19 @@ import type {
   AppState,
   AuditEntry,
   Booking,
+  BookingDisputeType,
   BookingLock,
   BookingStatus,
   CategoryId,
+  CommissionEntry,
+  CommissionEntryStatus,
+  CommissionPayment,
+  CommissionRateChange,
+  DirectPaymentMethod,
   Draft,
   HostNotice,
+  HostPaymentStatus,
+  HostStayConfirmation,
   LegalConsentType,
   LegalDocSlug,
   LegalDocument,
@@ -33,6 +41,7 @@ import type {
   Settings,
   Thread,
   Ticket,
+  TravelerStayConfirmation,
   User,
   UserLegalConsent,
 } from "./types";
@@ -95,6 +104,14 @@ function mapProfileRow(row: Record<string, unknown>): User {
       ? { marketingConsentUpdatedAt: row["marketing_consent_updated_at"] }
       : {}),
     ...(row["is_tester"] ? { isTester: true } : {}),
+    ...(row["commission_override_pct"] !== null && row["commission_override_pct"] !== undefined
+      ? { commissionOverridePct: Number(row["commission_override_pct"]) }
+      : {}),
+    ...(row["new_bookings_restricted"] ? { newBookingsRestricted: true } : {}),
+    ...(typeof row["restriction_reason"] === "string" && row["restriction_reason"]
+      ? { restrictionReason: row["restriction_reason"] }
+      : {}),
+    ...(typeof row["restricted_at"] === "string" ? { restrictedAt: row["restricted_at"] } : {}),
   };
 }
 
@@ -112,6 +129,7 @@ function mapPublicHostRow(row: Record<string, unknown>): User {
     lastActive: "",
     about: "",
     activity: [],
+    ...(row["new_bookings_restricted"] ? { newBookingsRestricted: true } : {}),
   };
 }
 
@@ -221,6 +239,14 @@ function mapListingRows(
         : "moderate") as Listing["cancellation"],
       checkIn: String(row["check_in_time"] ?? "15:00"),
       checkOut: String(row["check_out_time"] ?? "11:00"),
+      acceptedPaymentMethods:
+        Array.isArray(row["accepted_payment_methods"]) &&
+        (row["accepted_payment_methods"] as unknown[]).length > 0
+          ? (row["accepted_payment_methods"] as DirectPaymentMethod[])
+          : ["cash", "card_to_owner"],
+      ...(typeof row["payment_instructions"] === "string"
+        ? { paymentInstructions: row["payment_instructions"] }
+        : {}),
       blockedDates: blockedByListing.get(id) ?? [],
       ...(blockedReasons ? { blockedReasons } : {}),
       seasonal: seasonalByListing.get(id) ?? [],
@@ -282,6 +308,68 @@ function mapBookingRow(row: Record<string, unknown>): Booking {
     ...(String(row["status"] ?? "") === "rejected" && typeof row["refund_reason"] === "string"
       ? { rejectionReason: row["refund_reason"] }
       : {}),
+    ...(row["payment_method"] === "cash" ||
+    row["payment_method"] === "card_to_owner" ||
+    row["payment_method"] === "other_agreed"
+      ? { paymentMethod: row["payment_method"] as DirectPaymentMethod }
+      : { paymentMethod: "cash" as DirectPaymentMethod }),
+    ...(typeof row["host_payment_status"] === "string"
+      ? { hostPaymentStatus: row["host_payment_status"] as HostPaymentStatus }
+      : { hostPaymentStatus: "awaiting_onsite" as HostPaymentStatus }),
+    ...(typeof row["host_payment_confirmed_at"] === "string"
+      ? { hostPaymentConfirmedAt: row["host_payment_confirmed_at"] }
+      : {}),
+    ...(typeof row["host_payment_note"] === "string" && row["host_payment_note"]
+      ? { hostPaymentNote: row["host_payment_note"] }
+      : {}),
+    ...(typeof row["checked_in_at"] === "string" ? { checkedInAt: row["checked_in_at"] } : {}),
+    ...(typeof row["host_stay_confirmation"] === "string"
+      ? { hostStayConfirmation: row["host_stay_confirmation"] as HostStayConfirmation }
+      : {}),
+    ...(typeof row["host_stay_confirmed_at"] === "string"
+      ? { hostStayConfirmedAt: row["host_stay_confirmed_at"] }
+      : {}),
+    ...(typeof row["host_stay_note"] === "string" && row["host_stay_note"]
+      ? { hostStayNote: row["host_stay_note"] }
+      : {}),
+    ...(typeof row["traveler_stay_confirmation"] === "string"
+      ? { travelerStayConfirmation: row["traveler_stay_confirmation"] as TravelerStayConfirmation }
+      : {}),
+    ...(typeof row["traveler_stay_confirmed_at"] === "string"
+      ? { travelerStayConfirmedAt: row["traveler_stay_confirmed_at"] }
+      : {}),
+    ...(typeof row["traveler_stay_note"] === "string" && row["traveler_stay_note"]
+      ? { travelerStayNote: row["traveler_stay_note"] }
+      : {}),
+    ...(typeof row["stay_confirmation_requested_at"] === "string"
+      ? { stayConfirmationRequestedAt: row["stay_confirmation_requested_at"] }
+      : {}),
+    ...(typeof row["stay_confirmation_deadline"] === "string"
+      ? { stayConfirmationDeadline: row["stay_confirmation_deadline"] }
+      : {}),
+    ...(typeof row["dispute_type"] === "string" && row["dispute_type"]
+      ? { disputeType: row["dispute_type"] as BookingDisputeType }
+      : {}),
+    ...(typeof row["dispute_reason"] === "string" && row["dispute_reason"]
+      ? { disputeReason: row["dispute_reason"] }
+      : {}),
+    ...(typeof row["dispute_opened_by"] === "string" && row["dispute_opened_by"]
+      ? { disputeOpenedBy: row["dispute_opened_by"] as Role }
+      : {}),
+    ...(typeof row["dispute_opened_at"] === "string"
+      ? { disputeOpenedAt: row["dispute_opened_at"] }
+      : {}),
+    ...(typeof row["dispute_resolution"] === "string" && row["dispute_resolution"]
+      ? { disputeResolution: row["dispute_resolution"] }
+      : {}),
+    ...(typeof row["dispute_resolved_by"] === "string" && row["dispute_resolved_by"]
+      ? { disputeResolvedBy: row["dispute_resolved_by"] }
+      : {}),
+    ...(typeof row["dispute_resolved_at"] === "string"
+      ? { disputeResolvedAt: row["dispute_resolved_at"] }
+      : {}),
+    ...(row["actual_nights"] != null ? { actualNights: Number(row["actual_nights"]) } : {}),
+    ...(row["actual_total"] != null ? { actualTotal: Number(row["actual_total"]) } : {}),
     ...(row["is_test"] ? { isTest: true } : {}),
   };
 }
@@ -482,7 +570,11 @@ function mapSettingsRow(row: Record<string, unknown> | null): {
       notifyDigest: Boolean(row["notify_digest"] ?? true),
       showDemoListings: row["show_demo_listings"] !== false,
       testModeEnabled: row["test_mode_enabled"] !== false,
-      livePaymentsEnabled: row["live_payments_enabled"] === true,
+      livePaymentsEnabled: false,
+      commissionDueDays: Number(row["commission_due_days"] ?? 14),
+      overdueRestrictionDays: Number(row["overdue_restriction_days"] ?? 14),
+      stayConfirmationWindowDays: Number(row["stay_confirmation_window_days"] ?? 5),
+      hostCommissionOnlinePayEnabled: row["host_commission_online_pay_enabled"] === true,
       ...(() => {
         const req =
           row["operator_requisites"] && typeof row["operator_requisites"] === "object"
@@ -574,6 +666,73 @@ function mapBookingLocks(rows: Record<string, unknown>[]): BookingLock[] {
         hostUid: String(r["host_auth_uid"] ?? ""),
       };
     });
+}
+
+function mapCommissionEntryRow(row: Record<string, unknown>): CommissionEntry {
+  return {
+    id: String(row["id"] ?? ""),
+    bookingId: String(row["booking_id"] ?? ""),
+    listingId: String(row["listing_id"] ?? ""),
+    hostId: String(row["host_id"] ?? ""),
+    ...(typeof row["host_auth_uid"] === "string" ? { hostUid: row["host_auth_uid"] } : {}),
+    bookingTotal: Number(row["booking_total"] ?? 0),
+    commissionPct: Number(row["commission_pct"] ?? 0),
+    commissionAmount: Number(row["commission_amount"] ?? 0),
+    paidAmount: Number(row["paid_amount"] ?? 0),
+    currency: (row["currency"] === "EUR" || row["currency"] === "USD"
+      ? row["currency"]
+      : "UAH") as CommissionEntry["currency"],
+    status: String(row["status"] ?? "unpaid") as CommissionEntryStatus,
+    accruedAt: String(row["accrued_at"] ?? nowIso()),
+    dueAt: String(row["due_at"] ?? toISODate(new Date())).slice(0, 10),
+    ...(typeof row["paid_at"] === "string" ? { paidAt: row["paid_at"] } : {}),
+    ...(typeof row["adjustment_reason"] === "string" && row["adjustment_reason"]
+      ? { adjustmentReason: row["adjustment_reason"] }
+      : {}),
+    ...(typeof row["adjusted_by"] === "string" && row["adjusted_by"]
+      ? { adjustedBy: row["adjusted_by"] }
+      : {}),
+    ...(typeof row["adjusted_at"] === "string" ? { adjustedAt: row["adjusted_at"] } : {}),
+    createdAt: String(row["created_at"] ?? nowIso()),
+    updatedAt: String(row["updated_at"] ?? nowIso()),
+  };
+}
+
+function mapCommissionPaymentRow(row: Record<string, unknown>): CommissionPayment {
+  return {
+    id: String(row["id"] ?? ""),
+    commissionEntryId: String(row["commission_entry_id"] ?? ""),
+    bookingId: String(row["booking_id"] ?? ""),
+    hostId: String(row["host_id"] ?? ""),
+    ...(typeof row["host_auth_uid"] === "string" ? { hostUid: row["host_auth_uid"] } : {}),
+    amount: Number(row["amount"] ?? 0),
+    currency: (row["currency"] === "EUR" || row["currency"] === "USD"
+      ? row["currency"]
+      : "UAH") as CommissionPayment["currency"],
+    paymentDate: String(row["payment_date"] ?? toISODate(new Date())).slice(0, 10),
+    reference: String(row["reference"] ?? ""),
+    note: String(row["note"] ?? ""),
+    confirmedBy: String(row["confirmed_by"] ?? "Адміністратор"),
+    ...(typeof row["confirmed_by_uid"] === "string"
+      ? { confirmedByUid: row["confirmed_by_uid"] }
+      : {}),
+    createdAt: String(row["created_at"] ?? nowIso()),
+  };
+}
+
+function mapCommissionRateChangeRow(row: Record<string, unknown>): CommissionRateChange {
+  return {
+    id: String(row["id"] ?? ""),
+    scope: String(row["scope"] ?? "global") as CommissionRateChange["scope"],
+    ...(typeof row["target_id"] === "string" ? { targetId: row["target_id"] } : {}),
+    targetLabel: String(row["target_label"] ?? ""),
+    oldPct: row["old_pct"] != null ? Number(row["old_pct"]) : null,
+    newPct: row["new_pct"] != null ? Number(row["new_pct"]) : null,
+    reason: String(row["reason"] ?? ""),
+    changedBy: String(row["changed_by"] ?? "Адміністратор"),
+    ...(typeof row["changed_by_uid"] === "string" ? { changedByUid: row["changed_by_uid"] } : {}),
+    changedAt: String(row["changed_at"] ?? nowIso()),
+  };
 }
 
 // ---------- Public & Authenticated Data Loaders ----------
@@ -750,6 +909,9 @@ export async function loadAuthenticatedUserData(
     auditRes,
     legalVersionsRes,
     legalConsentsRes,
+    commissionEntriesRes,
+    commissionPaymentsRes,
+    commissionRateHistoryRes,
   ] = await Promise.all([
     client.from("platform_settings").select("*").eq("id", "platform").maybeSingle(),
     client.from("listings").select("*"),
@@ -783,6 +945,26 @@ export async function loadAuthenticatedUserData(
       .order("accepted_at", { ascending: false })
       .limit(300)
       .then((r) => (r.error ? { data: [] as Record<string, unknown>[] } : r)),
+    client
+      .from("commission_entries")
+      .select("*")
+      .order("accrued_at", { ascending: false })
+      .limit(500)
+      .then((r) => (r.error ? { data: [] as Record<string, unknown>[] } : r)),
+    client
+      .from("commission_payments")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(500)
+      .then((r) => (r.error ? { data: [] as Record<string, unknown>[] } : r)),
+    isAdmin
+      ? client
+          .from("commission_rate_history")
+          .select("*")
+          .order("changed_at", { ascending: false })
+          .limit(200)
+          .then((r) => (r.error ? { data: [] as Record<string, unknown>[] } : r))
+      : Promise.resolve({ data: [] as Record<string, unknown>[] }),
   ]);
 
   const mappedSettings = mapSettingsRow((settingsRes.data as Record<string, unknown> | null) ?? null);
@@ -800,6 +982,15 @@ export async function loadAuthenticatedUserData(
   const bookings = ((bookingsRes.data ?? []) as Record<string, unknown>[]).map(mapBookingRow);
   const payments = ((paymentsRes.data ?? []) as Record<string, unknown>[]).map(mapPaymentRow);
   const payoutRequests = ((payoutsRes.data ?? []) as Record<string, unknown>[]).map(mapPayoutRow);
+  const commissionEntries = (
+    (commissionEntriesRes.data ?? []) as Record<string, unknown>[]
+  ).map(mapCommissionEntryRow);
+  const commissionPayments = (
+    (commissionPaymentsRes.data ?? []) as Record<string, unknown>[]
+  ).map(mapCommissionPaymentRow);
+  const commissionRateHistory = (
+    (commissionRateHistoryRes.data ?? []) as Record<string, unknown>[]
+  ).map(mapCommissionRateChangeRow);
   const notifications = ((notifsRes.data ?? []) as Record<string, unknown>[]).map(mapNotificationRow);
   const notices = mapHostNoticesFromNotifications(notifications);
   const threads = mapMessagesToThreads((messagesRes.data ?? []) as Record<string, unknown>[]);
@@ -838,6 +1029,9 @@ export async function loadAuthenticatedUserData(
       bookings,
       payments,
       payoutRequests,
+      commissionEntries,
+      commissionPayments,
+      commissionRateHistory,
       notifications,
       notices,
       threads,
@@ -893,6 +1087,8 @@ export function subscribeLiveUpdates(
     .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, debounced)
     .on("postgres_changes", { event: "*", schema: "public", table: "payments" }, debounced)
     .on("postgres_changes", { event: "*", schema: "public", table: "owner_payouts" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "commission_entries" }, debounced)
+    .on("postgres_changes", { event: "*", schema: "public", table: "commission_payments" }, debounced)
     .on("postgres_changes", { event: "*", schema: "public", table: "reviews" }, debounced)
     .on("postgres_changes", { event: "*", schema: "public", table: "support_requests" }, debounced)
     .subscribe();
@@ -1091,6 +1287,11 @@ export async function persistListing(
     cancellation: listing.cancellation,
     check_in_time: listing.checkIn,
     check_out_time: listing.checkOut,
+    accepted_payment_methods:
+      listing.acceptedPaymentMethods && listing.acceptedPaymentMethods.length > 0
+        ? listing.acceptedPaymentMethods
+        : ["cash", "card_to_owner"],
+    payment_instructions: listing.paymentInstructions ?? "",
     paused_by: listing.pausedBy,
     moderation_note: listing.moderationNote,
     commission_override_pct: listing.commissionOverridePct ?? null,
@@ -1100,7 +1301,14 @@ export async function persistListing(
     history: listing.history,
   };
 
-  const { error } = await client.from("listings").upsert(row, { onConflict: "id" });
+  let { error } = await client.from("listings").upsert(row, { onConflict: "id" });
+  if (error && /accepted_payment_methods|payment_instructions|schema cache|column/i.test(error.message)) {
+    const legacyRow = { ...row } as Record<string, unknown>;
+    delete legacyRow["accepted_payment_methods"];
+    delete legacyRow["payment_instructions"];
+    const retry = await client.from("listings").upsert(legacyRow, { onConflict: "id" });
+    error = retry.error;
+  }
   if (error) throw new Error(error.message);
 
   // Sync listing_photos
@@ -1207,15 +1415,28 @@ export async function persistCreateBooking(
   notice: HostNotice,
 ): Promise<void> {
   const client = getClient();
-  const { error } = await client.rpc("create_booking_atomic", {
+  let { error } = await client.rpc("create_booking_atomic", {
     p_booking_id: booking.id,
     p_listing_id: booking.listingId,
     p_check_in: booking.from,
     p_check_out: booking.to,
     p_guests: booking.guests,
-    p_initial_status: booking.status === "pending" ? "pending" : "awaiting_payment",
+    p_initial_status: booking.status === "pending" ? "pending" : "confirmed",
     p_is_test: Boolean(booking.isTest),
+    p_payment_method: booking.paymentMethod ?? "cash",
   });
+  if (error && /p_payment_method|function.*create_booking_atomic|PGRST202/i.test(error.message)) {
+    const fallback = await client.rpc("create_booking_atomic", {
+      p_booking_id: booking.id,
+      p_listing_id: booking.listingId,
+      p_check_in: booking.from,
+      p_check_out: booking.to,
+      p_guests: booking.guests,
+      p_initial_status: booking.status === "pending" ? "pending" : "confirmed",
+      p_is_test: Boolean(booking.isTest),
+    });
+    error = fallback.error;
+  }
   if (error) {
     throw new Error(error.message);
   }
@@ -1599,7 +1820,11 @@ export async function persistPlatformSettings(
     notify_digest: settings.notifyDigest,
     show_demo_listings: settings.showDemoListings !== false,
     test_mode_enabled: settings.testModeEnabled !== false,
-    live_payments_enabled: settings.livePaymentsEnabled === true,
+    live_payments_enabled: false,
+    commission_due_days: settings.commissionDueDays ?? 14,
+    overdue_restriction_days: settings.overdueRestrictionDays ?? 14,
+    stay_confirmation_window_days: settings.stayConfirmationWindowDays ?? 5,
+    host_commission_online_pay_enabled: false,
     operator_requisites: {
       operatorLegalName: settings.operatorLegalName ?? "",
       operatorStatus: settings.operatorStatus ?? "",
@@ -1613,8 +1838,16 @@ export async function persistPlatformSettings(
   };
   const { error } = await client.from("platform_settings").upsert(baseRow, { onConflict: "id" });
   if (error) {
-    if (/operator_requisites|schema cache/i.test(error.message)) {
+    if (
+      /operator_requisites|commission_due_days|overdue_restriction_days|stay_confirmation_window_days|host_commission_online_pay_enabled|schema cache|column/i.test(
+        error.message,
+      )
+    ) {
       delete baseRow["operator_requisites"];
+      delete baseRow["commission_due_days"];
+      delete baseRow["overdue_restriction_days"];
+      delete baseRow["stay_confirmation_window_days"];
+      delete baseRow["host_commission_online_pay_enabled"];
       const retry = await client.from("platform_settings").upsert(baseRow, { onConflict: "id" });
       if (retry.error) throw new Error(retry.error.message);
     } else {
@@ -1622,6 +1855,173 @@ export async function persistPlatformSettings(
     }
   }
   if (auditEntry) await persistAuditOnly(auditEntry, actorUid);
+}
+
+// ---------- Direct-to-Owner Stay Verification & Commission RPC Wrappers (Migration 0012) ----------
+
+export async function persistMarkCheckedIn(bookingId: string): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("mark_booking_checked_in_atomic", {
+    p_booking_id: bookingId,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistUpdateHostPaymentStatus(
+  bookingId: string,
+  status: HostPaymentStatus,
+  note = "",
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("update_host_payment_status_atomic", {
+    p_booking_id: bookingId,
+    p_status: status,
+    p_note: note,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistSubmitStayConfirmation(params: {
+  bookingId: string;
+  actorRole: "traveler" | "host";
+  outcome: "confirmed" | "no_show" | "early_checkout" | "issue";
+  note?: string;
+  actualNights?: number;
+}): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("submit_stay_confirmation_atomic", {
+    p_booking_id: params.bookingId,
+    p_actor_role: params.actorRole,
+    p_outcome: params.outcome,
+    p_note: params.note ?? "",
+    p_actual_nights: params.actualNights ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistOpenBookingDispute(
+  bookingId: string,
+  disputeType: BookingDisputeType,
+  reason: string,
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("open_booking_dispute_atomic", {
+    p_booking_id: bookingId,
+    p_dispute_type: disputeType,
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistResolveBookingDispute(params: {
+  bookingId: string;
+  finalStatus: "completed" | "cancelled" | "no_show";
+  resolution: string;
+  accrueCommission: boolean;
+  adjustedTotal?: number;
+}): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("resolve_booking_dispute_atomic", {
+    p_booking_id: params.bookingId,
+    p_final_status: params.finalStatus,
+    p_resolution: params.resolution,
+    p_accrue_commission: params.accrueCommission,
+    p_adjusted_total: params.adjustedTotal ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistRecordCommissionPayment(params: {
+  entryId: string;
+  amount: number;
+  paymentDate: string;
+  reference: string;
+  note?: string;
+}): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("record_commission_payment_atomic", {
+    p_entry_id: params.entryId,
+    p_amount: params.amount,
+    p_payment_date: params.paymentDate,
+    p_reference: params.reference,
+    p_note: params.note ?? "",
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistAdjustCommissionEntry(
+  entryId: string,
+  newAmount: number,
+  reason: string,
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("adjust_commission_entry_atomic", {
+    p_entry_id: entryId,
+    p_new_amount: newAmount,
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistSetHostCommissionOverride(
+  hostId: string,
+  pct: number | null,
+  reason = "",
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("set_host_commission_override_atomic", {
+    p_host_id: hostId,
+    p_pct: pct,
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistSetHostBookingRestriction(
+  hostId: string,
+  restricted: boolean,
+  reason = "",
+): Promise<void> {
+  const client = getClient();
+  const { error } = await client.rpc("set_host_booking_restriction_atomic", {
+    p_host_id: hostId,
+    p_restricted: restricted,
+    p_reason: reason,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function persistCommissionRateChange(change: CommissionRateChange): Promise<void> {
+  const client = getClient();
+  const { error } = await client.from("commission_rate_history").insert({
+    id: change.id,
+    scope: change.scope,
+    target_id: change.targetId ?? null,
+    target_label: change.targetLabel,
+    old_pct: change.oldPct,
+    new_pct: change.newPct,
+    reason: change.reason,
+    changed_by: change.changedBy,
+    changed_by_uid: change.changedByUid ?? null,
+    changed_at: change.changedAt,
+  });
+  if (error && !/does not exist|schema cache|relation/i.test(error.message)) {
+    throw new Error(error.message);
+  }
+}
+
+export async function persistRunStayAndCommissionAutomation(
+  referenceDate?: string,
+): Promise<Record<string, unknown> | null> {
+  const client = getClient();
+  const { data, error } = await client.rpc("run_stay_and_commission_automation", {
+    p_reference_date: referenceDate ?? toISODate(new Date()),
+  });
+  if (error) {
+    if (/Could not find the function|PGRST202/i.test(error.message)) return null;
+    throw new Error(error.message);
+  }
+  return (data as Record<string, unknown> | null) ?? null;
 }
 
 /**

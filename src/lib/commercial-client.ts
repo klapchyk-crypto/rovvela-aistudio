@@ -43,6 +43,8 @@ export interface IntegrationStatusResponse {
   testModeEnabled?: boolean;
   livePaymentsEnabled?: boolean;
   liveChargesActive?: boolean;
+  stayPaymentModel?: "direct_to_owner";
+  hostCommissionOnlinePayEnabled?: boolean;
   emailConfigured: boolean;
   emailProvider: "resend" | "webhook" | "none";
   payoutApiConfigured: boolean;
@@ -116,10 +118,14 @@ async function buildAuthHeaders(): Promise<Record<string, string>> {
   return headers;
 }
 
+const IS_STATIC_SPA = import.meta.env["VITE_STATIC_SPA"] === "true";
+
 export async function fetchIntegrationsStatus(): Promise<IntegrationStatusResponse | null> {
+  if (IS_STATIC_SPA) return null;
   try {
     const res = await fetch("/api/system/integrations");
-    if (!res.ok) return null;
+    const ct = res.headers.get("content-type") ?? "";
+    if (!res.ok || !ct.includes("application/json")) return null;
     return (await res.json()) as IntegrationStatusResponse;
   } catch {
     return null;
@@ -131,11 +137,13 @@ export async function fetchServerFinancialAudit(): Promise<{
   orders: PaymentOrderRecord[];
   auditEvents: FinancialAuditEvent[];
 } | null> {
+  if (IS_STATIC_SPA) return null;
   try {
     const res = await fetch("/api/payments/audit", {
       headers: await buildAuthHeaders(),
     });
-    if (!res.ok) return null;
+    const ct = res.headers.get("content-type") ?? "";
+    if (!res.ok || !ct.includes("application/json")) return null;
     return (await res.json()) as {
       ok: boolean;
       orders: PaymentOrderRecord[];
@@ -503,12 +511,19 @@ export interface ServerAdminAccessResult {
  * Prevents client-side role spoofing by validating the Supabase JWT and profiles.role on the server.
  */
 export async function verifyServerAdminAccess(): Promise<ServerAdminAccessResult> {
+  if (IS_STATIC_SPA) {
+    return { authorized: false, verifiedByServer: false };
+  }
   try {
     const res = await fetch("/api/admin/access", {
       method: "GET",
       headers: await buildAuthHeaders(),
       cache: "no-store",
     });
+    const ct = res.headers.get("content-type") ?? "";
+    if (res.status === 404 || !ct.includes("application/json")) {
+      return { authorized: false, verifiedByServer: false };
+    }
     const data = (await res.json()) as {
       authorized?: boolean;
       role?: string;
@@ -528,3 +543,63 @@ export async function verifyServerAdminAccess(): Promise<ServerAdminAccessResult
   }
 }
 
+export interface ServerCommissionCalcResponse {
+  verifiedByServer: boolean;
+  total: number;
+  commissionPct: number;
+  commissionAmount: number;
+  hostNetEstimate: number;
+  priorityApplied: "listing" | "host" | "category" | "global" | "default";
+}
+
+export async function calculateCommissionRemote(payload: {
+  total: number;
+  listingCommissionPct?: number | null;
+  hostCommissionPct?: number | null;
+  categoryCommissionPct?: number | null;
+  globalCommissionPct?: number | null;
+}): Promise<ServerCommissionCalcResponse | null> {
+  if (IS_STATIC_SPA) return null;
+  try {
+    const res = await fetch("/api/commissions/calculate", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const ct = res.headers.get("content-type") ?? "";
+    if (!res.ok || !ct.includes("application/json")) return null;
+    return (await res.json()) as ServerCommissionCalcResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function triggerAutomationRunRemote(referenceDate?: string): Promise<{
+  ok: boolean;
+  mode?: string;
+  result?: Record<string, unknown>;
+  note?: string;
+  error?: string;
+}> {
+  const res = await fetch("/api/automation/run", {
+    method: "POST",
+    headers: await buildAuthHeaders(),
+    body: JSON.stringify(referenceDate ? { referenceDate } : {}),
+  });
+  const data = (await res.json()) as {
+    ok?: boolean;
+    mode?: string;
+    result?: Record<string, unknown>;
+    note?: string;
+    error?: string;
+  };
+  if (!res.ok) {
+    throw new Error(data.error || "Не вдалося виконати автоматичну перевірку строків на сервері");
+  }
+  return {
+    ok: Boolean(data.ok),
+    ...(data.mode ? { mode: data.mode } : {}),
+    ...(data.result ? { result: data.result } : {}),
+    ...(data.note ? { note: data.note } : {}),
+  };
+}

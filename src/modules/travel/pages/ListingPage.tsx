@@ -21,8 +21,12 @@ import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
-import { createPaymentOrder } from "@/lib/commercial-client";
-import { AMENITY_LABELS, CANCELLATION, CATEGORY_MAP } from "@/modules/shared/catalog";
+import {
+  AMENITY_LABELS,
+  CANCELLATION,
+  CATEGORY_MAP,
+  DIRECT_PAYMENT_METHOD_LABELS,
+} from "@/modules/shared/catalog";
 import { addDays, fmtDate, money, nightsLabel, toISODate } from "@/modules/shared/format";
 import { bookingIssue, getMonthDates } from "@/modules/shared/booking-rules";
 import { isVisibleToTravelers } from "@/modules/shared/rules";
@@ -30,13 +34,10 @@ import {
   calcPrice,
   priceForDate,
   resolveEffectiveCommissionPct,
-  resolveProviderFeePct,
 } from "@/modules/shared/pricing";
 import {
-  attachBookingPaymentOrder,
   canUseTestMode,
   createBooking,
-  currentUser,
   getLockedBookingsForAvailability,
   isDemoListingRecord,
   loginWithGoogle,
@@ -47,7 +48,7 @@ import {
   useAuthSession,
   useBookingLocks,
 } from "@/modules/shared/store";
-import type { Listing } from "@/modules/shared/types";
+import type { DirectPaymentMethod, Listing } from "@/modules/shared/types";
 import { DateGrid } from "@/modules/shared/ui/date-grid";
 import { EmailVerificationCard } from "@/modules/shared/ui/email-verification-card";
 import {
@@ -192,9 +193,23 @@ function BookingCard({
   const today = hydrated ? toISODate(new Date()) : "";
   const [guests, setGuests] = useState(Math.min(2, listing.guests));
   const [busy, setBusy] = useState(false);
-  const effectiveCommissionPct = resolveEffectiveCommissionPct(app.settings, listing);
-  const providerFeePct = resolveProviderFeePct(app.settings);
-  const price = calcPrice(listing, from, to, guests, effectiveCommissionPct, providerFeePct);
+  const host = app.users.find(
+    (u) => u.id === listing.hostId || (listing.hostUid && u.uid === listing.hostUid),
+  );
+  const hostRestricted = Boolean(host?.newBookingsRestricted);
+  const availableMethods: DirectPaymentMethod[] =
+    listing.acceptedPaymentMethods && listing.acceptedPaymentMethods.length > 0
+      ? listing.acceptedPaymentMethods
+      : ["cash", "card_to_owner"];
+  const [paymentMethod, setPaymentMethod] = useState<DirectPaymentMethod>(
+    availableMethods[0] ?? "cash",
+  );
+  const selectedMethod: DirectPaymentMethod = availableMethods.includes(paymentMethod)
+    ? paymentMethod
+    : (availableMethods[0] ?? "cash");
+
+  const effectiveCommissionPct = resolveEffectiveCommissionPct(app.settings, listing, host);
+  const price = calcPrice(listing, from, to, guests, effectiveCommissionPct, 0);
 
   const isDemo = isDemoListingRecord(listing);
   const canTest = canUseTestMode(app, session);
@@ -216,11 +231,15 @@ function BookingCard({
         app.bookings.filter((b) => !b.isTest),
       );
   const error = from && to ? bookingIssue(listing, occupiedBookings, from, to, guests) : "";
-  const ready = Boolean(from && to) && !error && visible && !demoBlockedForVisitor;
+  const ready = Boolean(from && to) && !error && visible && !demoBlockedForVisitor && !hostRestricted;
 
   const book = async () => {
     if (demoBlockedForVisitor) {
       toast.info("Демонстраційне оголошення доступне лише для перегляду");
+      return;
+    }
+    if (hostRestricted) {
+      toast.error("Власник тимчасово обмежений у прийомі нових бронювань");
       return;
     }
     if (!session.uid) {
@@ -238,65 +257,22 @@ function BookingCard({
       toast.info("Робочий режим перемкнуто на мандрівника");
       return;
     }
-    const shouldChargeOnline = Boolean(effectiveIsTest || app.settings.livePaymentsEnabled);
     setBusy(true);
     try {
       const id = createBooking(listing.id, from, to, guests, {
-        initialStatus: shouldChargeOnline ? "awaiting_payment" : "pending",
+        paymentMethod: selectedMethod,
         ...(effectiveIsTest ? { isTest: true } : {}),
       });
-
-      if (!shouldChargeOnline) {
-        toast.success(`Заявку на бронювання ${id} надіслано`, {
+      toast.success(
+        effectiveIsTest
+          ? `Тестове бронювання ${id} (TEST) підтверджено`
+          : `Бронювання ${id} підтверджено`,
+        {
           description:
-            "Власник отримав сповіщення. Статус «Очікує підтвердження» відображається в «Мої бронювання».",
-        });
-        void navigate({ to: "/trips" });
-        return;
-      }
-
-      const me = currentUser(app);
-      try {
-        const paymentResp = await createPaymentOrder({
-          bookingId: id,
-          listingId: listing.id,
-          listingTitle: listing.title,
-          listingCategory: listing.category,
-          hostId: listing.hostId,
-          hostUid: listing.hostUid ?? listing.hostId,
-          travelerName: me?.name ?? "Мандрівник",
-          travelerEmail: me?.email ?? session.email ?? "",
-          price: listing.price,
-          seasonal: listing.seasonal,
-          includedGuests: listing.includedGuests,
-          extraGuestFee: listing.extraGuestFee,
-          from,
-          to,
-          guests,
-          commissionPct: effectiveCommissionPct,
-          providerFeePct,
-          currency: listing.currency,
-          idempotencyKey: `booking:${id}`,
-          ...(effectiveIsTest ? { isTest: true } : {}),
-        });
-        attachBookingPaymentOrder(
-          id,
-          paymentResp.order.orderId,
-          paymentResp.order.provider,
-          paymentResp.order.mode,
-        );
-        toast.success(
-          effectiveIsTest
-            ? `Тестове бронювання ${id} (TEST) створено — перехід до Sandbox-оплати`
-            : `Бронювання ${id} створено — перехід до оплати`,
-        );
-        void navigate({ to: "/pay/$orderId", params: { orderId: paymentResp.order.orderId } });
-      } catch {
-        toast.success(`Запит на бронювання ${id} надіслано`, {
-          description: "Перейдіть у «Мої бронювання» для відстеження статусу.",
-        });
-        void navigate({ to: "/trips" });
-      }
+            "Дати закріплено в календарі. Оплата проживання — безпосередньо власнику при заселенні.",
+        },
+      );
+      void navigate({ to: "/trips" });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Не вдалося створити бронювання");
     } finally {
@@ -351,6 +327,36 @@ function BookingCard({
       <div className="mt-2">
         <Stepper label="Гості" value={guests} min={1} max={listing.guests} onChange={setGuests} />
       </div>
+      <div className="mt-3">
+        <label className="block">
+          <span className="mb-1 block text-xs font-medium text-muted-foreground">
+            Спосіб оплати власнику при заселенні
+          </span>
+          <select
+            aria-label="Спосіб оплати власнику"
+            value={selectedMethod}
+            onChange={(e) => setPaymentMethod(e.target.value as DirectPaymentMethod)}
+            className={inputClass}
+          >
+            {availableMethods.map((m) => (
+              <option key={m} value={m}>
+                {DIRECT_PAYMENT_METHOD_LABELS[m]}
+              </option>
+            ))}
+          </select>
+        </label>
+        {listing.paymentInstructions && (
+          <p className="mt-1.5 text-xs text-muted-foreground">{listing.paymentInstructions}</p>
+        )}
+      </div>
+      {hostRestricted && (
+        <p
+          role="alert"
+          className="mt-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive"
+        >
+          Прийом нових бронювань для цього власника тимчасово обмежено платформою.
+        </p>
+      )}
       {error && (
         <p
           role="alert"
@@ -372,13 +378,20 @@ function BookingCard({
             </div>
           )}
           <div className="flex justify-between border-t pt-2 text-base font-semibold">
-            <dt>Разом</dt>
+            <dt>Разом (власнику)</dt>
             <dd className="tabular" data-testid="booking-total">
               {money(price.total, listing.currency)}
             </dd>
           </div>
         </dl>
       )}
+      <div className="mt-3 rounded-lg border bg-secondary/40 px-3 py-2 text-xs text-foreground/85">
+        <p className="font-medium">Оплата безпосередньо власнику при заселенні</p>
+        <p className="mt-0.5 text-muted-foreground">
+          ROVVELA не приймає онлайн-оплату за проживання. Умови скасування:{" "}
+          {CANCELLATION[listing.cancellation].text}
+        </p>
+      </div>
       {canTest && !isDemo && !listing.isTest && (
         <label className="mt-3 flex items-center gap-2 rounded-lg border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
           <input
@@ -388,20 +401,20 @@ function BookingCard({
             className="accent-primary"
           />
           <span>
-            <strong>TEST MODE:</strong> створити ізольоване тестове бронювання (без реальних списань)
+            <strong>TEST MODE:</strong> створити ізольоване тестове бронювання
           </span>
         </label>
       )}
       {canTest && (isDemo || listing.isTest) && (
         <p className="mt-3 rounded-lg border border-amber-300/60 bg-amber-50/70 px-3 py-2 text-xs text-amber-950 dark:bg-amber-950/30 dark:text-amber-100">
-          <strong>TEST MODE активний:</strong> бронювання та оплата пройдуть у безпечному тестовому
-          режимі без реального списання коштів.
+          <strong>TEST MODE активний:</strong> бронювання пройде в ізольованому тестовому контурі.
         </p>
       )}
       <Button
         className="mt-4 h-11 w-full text-base"
         disabled={
           demoBlockedForVisitor ||
+          hostRestricted ||
           busy ||
           !visible ||
           (session.uid !== null && session.emailVerified && app.role === "traveler" && !ready)
@@ -410,17 +423,17 @@ function BookingCard({
       >
         {demoBlockedForVisitor
           ? "Демонстраційне оголошення — бронювання вимкнено"
-          : !session.uid
-            ? "Увійти для бронювання"
-            : !session.emailVerified
-              ? "Підтвердіть email для бронювання"
-              : app.role === "traveler"
-                ? effectiveIsTest
-                  ? "Забронювати (TEST)"
-                  : app.settings.livePaymentsEnabled
-                    ? "Забронювати"
-                    : "Надіслати заявку на бронювання"
-                : "Перемкнутися на мандрівника"}
+          : hostRestricted
+            ? "Нові бронювання тимчасово недоступні"
+            : !session.uid
+              ? "Увійти для бронювання"
+              : !session.emailVerified
+                ? "Підтвердіть email для бронювання"
+                : app.role === "traveler"
+                  ? effectiveIsTest
+                    ? "Забронювати (TEST)"
+                    : "Забронювати"
+                  : "Перемкнутися на мандрівника"}
       </Button>
       {!session.uid && !demoBlockedForVisitor && (
         <p className="mt-2 text-center text-xs text-muted-foreground">
@@ -433,12 +446,10 @@ function BookingCard({
       <p className="mt-3 flex items-start gap-1.5 text-xs text-muted-foreground">
         <ShieldCheck className="mt-px size-3.5 shrink-0" />
         {demoBlockedForVisitor
-          ? "Це демонстраційне оголошення для ознайомлення з ROVVELA. Ви можете переглянути дати та розрахунок вартості; реальне бронювання й оплата вимкнені."
+          ? "Це демонстраційне оголошення для ознайомлення з ROVVELA. Ви можете переглянути дати та розрахунок вартості; реальне бронювання вимкнене."
           : effectiveIsTest
-            ? "Тестове бронювання (TEST) ізольоване від реальних фінансів, виплат і календаря гостей."
-            : app.settings.livePaymentsEnabled
-              ? "Після створення бронювання відкриється сторінка оплати з серверним розрахунком суми."
-              : "Після надсилання заявки власник отримає сповіщення та підтвердить або відхилить бронювання."}
+            ? "Тестове бронювання (TEST) ізольоване від реальних фінансів, комісій і календаря гостей."
+            : "Бронювання підтверджується автоматично, дати одразу закріплюються в календарі, а оплата проживання здійснюється безпосередньо власнику."}
       </p>
     </aside>
   );
@@ -505,7 +516,11 @@ export function ListingPage() {
   const displayRating =
     listing.rating > 0 && reviews.length <= listing.reviewsCount ? listing.rating : computedRating;
   const occupiedDates = getLockedBookingsForAvailability(listing.id, app.bookings)
-    .filter((b) => b.listingId === listing.id && b.status === "confirmed")
+    .filter(
+      (b) =>
+        b.listingId === listing.id &&
+        (b.status === "confirmed" || b.status === "checked_in"),
+    )
     .flatMap((b) => {
       const nights = Math.max(1, Math.round((Date.parse(b.to) - Date.parse(b.from)) / 86_400_000));
       return Array.from({ length: nights }, (_, i) => addDays(b.from, i));
@@ -701,12 +716,18 @@ export function ListingPage() {
               <div className="rounded-lg border bg-card p-4 text-sm">
                 <Wallet className="mb-2 size-4 text-primary" />
                 <p className="font-medium">
-                  {listing.deposit > 0
-                    ? `Застава ${money(listing.deposit, listing.currency)}`
-                    : "Без застави"}
+                  Оплата безпосередньо власнику при заселенні
                 </p>
                 <p className="mt-1 text-muted-foreground">
-                  {listing.deposit > 0 ? "Повертається після виїзду" : "Власник не вимагає застави"}
+                  {(listing.acceptedPaymentMethods?.length
+                    ? listing.acceptedPaymentMethods
+                    : (["cash", "card_to_owner"] as DirectPaymentMethod[])
+                  )
+                    .map((m) => DIRECT_PAYMENT_METHOD_LABELS[m])
+                    .join(" · ")}
+                  {listing.deposit > 0
+                    ? ` · Застава ${money(listing.deposit, listing.currency)}`
+                    : ""}
                 </p>
               </div>
             </div>

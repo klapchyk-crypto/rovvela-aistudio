@@ -4,11 +4,14 @@ import { readFile, rm, writeFile } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPaymentStore,
+  getPaymentStore,
   handleCommercialApi,
   resetCommercialApiMemoryForTests,
   setPaymentStoreForTests,
+  signSandboxPayload,
   signWayForPayFields,
   verifyWayForPaySignature,
+  type PaymentOrderRecord,
 } from "@/server/commercial-api";
 import { canTransitionPaymentStatus } from "@/server/payment-store";
 import { setAuthVerifierForTests } from "@/server/supabase-auth-verify";
@@ -46,6 +49,70 @@ async function apiJson(pathUrl: string, init?: RequestInit) {
   );
   const data = (await res.json()) as Record<string, unknown>;
   return { status: res.status, data, headers: res.headers };
+}
+
+async function seedLegacyPaymentOrder(params: {
+  orderId?: string;
+  bookingId: string;
+  listingId?: string;
+  listingTitle?: string;
+  amount: number;
+  commissionPct?: number;
+  provider?: "test_sandbox" | "wayforpay";
+  idempotencyKey: string;
+}) {
+  const orderId = params.orderId ?? `ROV-${params.bookingId}-${Date.now()}`;
+  const pct = params.commissionPct ?? 10;
+  const commission = Math.round((params.amount * pct) / 100);
+  const nowIso = new Date().toISOString();
+  const provider = params.provider ?? "test_sandbox";
+  const res = await getPaymentStore().createOrderAtomic(params.idempotencyKey, (): PaymentOrderRecord => ({
+    orderId,
+    idempotencyKey: params.idempotencyKey,
+    bookingId: params.bookingId,
+    listingId: params.listingId ?? "L-1",
+    listingTitle: params.listingTitle ?? "Карпатська садиба",
+    travelerName: "Олена",
+    travelerEmail: "olena@example.com",
+    amount: params.amount,
+    commissionPct: pct,
+    commission,
+    providerFeePct: 0,
+    providerFee: 0,
+    netPlatformRevenue: commission,
+    hostAmount: params.amount - commission,
+    currency: "UAH",
+    provider,
+    mode: "test",
+    status: "pending",
+    createdAt: nowIso,
+    updatedAt: nowIso,
+    checkoutUrl: `http://localhost:3000/pay/${orderId}`,
+    webhookVerified: false,
+    isTest: true,
+  }));
+  const payPayload = JSON.stringify({
+    eventId: `ev-pay-${res.order.orderId}`,
+    orderId: res.order.orderId,
+    bookingId: res.order.bookingId,
+    status: "paid",
+    amount: res.order.amount,
+    currency: res.order.currency,
+    transactionRef: `TX-${res.order.orderId}`,
+  });
+  const failPayload = JSON.stringify({
+    eventId: `ev-fail-${res.order.orderId}`,
+    orderId: res.order.orderId,
+    bookingId: res.order.bookingId,
+    status: "failed",
+    amount: res.order.amount,
+    currency: res.order.currency,
+  });
+  return {
+    ...res,
+    sandboxWebhookPay: { payload: payPayload, signature: signSandboxPayload(payPayload) },
+    sandboxWebhookFail: { payload: failPayload, signature: signSandboxPayload(failPayload) },
+  };
 }
 
 describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Auth Guards", () => {
@@ -112,6 +179,10 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
 
     const status = await apiJson("/api/system/integrations");
     expect(status.status).toBe(200);
+    expect(status.data["stayPaymentModel"]).toBe("direct_to_owner");
+    expect(status.data["livePaymentsEnabled"]).toBe(false);
+    expect(status.data["liveChargesActive"]).toBe(false);
+    expect(status.data["hostCommissionOnlinePayEnabled"]).toBe(false);
     expect(status.data["paymentMode"]).toBe("test");
     expect(status.data["activeProvider"]).toBe("test_sandbox");
     expect(status.data["hasLiqPay"]).toBe(false);
@@ -123,6 +194,14 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
     const storage = status.data["paymentStorage"] as Record<string, unknown>;
     expect(storage["persistent"]).toBe(true);
     expect(storage["survivesServerRestart"]).toBe(true);
+
+    // Online stay payment creation is explicitly disabled (HTTP 410)
+    const blockedOnlinePay = await apiJson("/api/payments/create", {
+      method: "POST",
+      body: JSON.stringify({ bookingId: "BK-BLOCKED", price: 2000 }),
+    });
+    expect(blockedOnlinePay.status).toBe(410);
+    expect(blockedOnlinePay.data["code"]).toBe("STAY_ONLINE_PAYMENTS_DISABLED");
   });
 
   it("calculates trusted server booking quote with seasonal pricing, extra guests, and commission", async () => {
@@ -148,32 +227,16 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
     expect(res.data["payout"]).toBe(8820);
   });
 
-  it("persists payment sessions, webhook dedup, idempotency keys, and refunds across full server restart", async () => {
-    const payload = {
+  it("persists historical payment sessions, webhook dedup, idempotency keys, and refunds across full server restart", async () => {
+    const first = await seedLegacyPaymentOrder({
+      orderId: "ROV-RESTART-001",
       bookingId: "BK-RESTART-001",
-      listingId: "L-1",
       listingTitle: "Карпатська садиба",
-      travelerName: "Олена",
-      travelerEmail: "olena@example.com",
-      from: "2026-08-10",
-      to: "2026-08-13",
-      guests: 2,
-      price: 2500,
-      currency: "UAH",
-      includedGuests: 2,
-      extraGuestFee: 0,
-      commissionPct: 10,
+      amount: 7500,
       idempotencyKey: "idem-restart-001",
-    };
-
-    const first = await apiJson("/api/payments/create", {
-      method: "POST",
-      body: JSON.stringify(payload),
     });
-    expect(first.status).toBe(201);
-    const order = first.data["order"] as Record<string, unknown>;
-    const orderId = String(order["orderId"]);
-    const sandboxPay = first.data["sandboxWebhookPay"] as { payload: string; signature: string };
+    const orderId = first.order.orderId;
+    const sandboxPay = first.sandboxWebhookPay;
 
     // Forged signature rejected
     const forged = await apiJson("/api/webhooks/payments?provider=test_sandbox", {
@@ -183,7 +246,7 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
     });
     expect(forged.status).toBe(401);
 
-    // Valid webhook marks order paid
+    // Valid webhook marks historical order paid
     const valid = await apiJson("/api/webhooks/payments?provider=test_sandbox", {
       method: "POST",
       headers: { "x-rovela-signature": sandboxPay.signature },
@@ -204,14 +267,15 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
       true,
     );
 
-    // 2. Idempotency key survives restart (no duplicate order created)
-    const afterRestartCreate = await apiJson("/api/payments/create", {
-      method: "POST",
-      body: JSON.stringify(payload),
+    // 2. Idempotency key survives restart (no duplicate order created in PaymentStore)
+    const afterRestartCreate = await seedLegacyPaymentOrder({
+      orderId: "ROV-RESTART-001-DUP",
+      bookingId: "BK-RESTART-001",
+      amount: 7500,
+      idempotencyKey: "idem-restart-001",
     });
-    expect(afterRestartCreate.status).toBe(200);
-    expect(afterRestartCreate.data["idempotentHit"]).toBe(true);
-    expect((afterRestartCreate.data["order"] as Record<string, unknown>)["orderId"]).toBe(orderId);
+    expect(afterRestartCreate.idempotentHit).toBe(true);
+    expect(afterRestartCreate.order.orderId).toBe(orderId);
 
     // 3. Webhook replay protection survives restart
     const afterRestartReplay = await apiJson("/api/webhooks/payments?provider=test_sandbox", {
@@ -259,28 +323,15 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
   });
 
   it("auto-recovers payment store from verified .bak backup after primary file corruption or SHA-256 checksum tampering", async () => {
-    const created = await apiJson("/api/payments/create", {
-      method: "POST",
-      body: JSON.stringify({
-        bookingId: "BK-BACKUP-001",
-        listingId: "L-1",
-        listingTitle: "Будиночок у лісі",
-        travelerName: "Марія",
-        travelerEmail: "maria@example.com",
-        from: "2026-10-01",
-        to: "2026-10-03",
-        guests: 2,
-        price: 2000,
-        currency: "UAH",
-        includedGuests: 2,
-        extraGuestFee: 0,
-        commissionPct: 10,
-        idempotencyKey: "idem-backup-001",
-      }),
+    const created = await seedLegacyPaymentOrder({
+      orderId: "ROV-BACKUP-001",
+      bookingId: "BK-BACKUP-001",
+      listingTitle: "Будиночок у лісі",
+      amount: 4000,
+      idempotencyKey: "idem-backup-001",
     });
-    expect(created.status).toBe(201);
-    const orderId = String((created.data["order"] as Record<string, unknown>)["orderId"]);
-    const sandboxPay = created.data["sandboxWebhookPay"] as { payload: string; signature: string };
+    const orderId = created.order.orderId;
+    const sandboxPay = created.sandboxWebhookPay;
 
     const paid = await apiJson("/api/webhooks/payments?provider=test_sandbox", {
       method: "POST",
@@ -323,40 +374,26 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
   });
 
   it("handles concurrent duplicate order creations, webhooks, and refunds safely with zero double-processing", async () => {
-    const createPayload = JSON.stringify({
-      bookingId: "BK-RACE-001",
-      listingId: "L-1",
-      listingTitle: "Еко-садиба Полтавщина",
-      travelerName: "Тарас",
-      travelerEmail: "taras@example.com",
-      from: "2026-10-10",
-      to: "2026-10-12",
-      guests: 2,
-      price: 1800,
-      currency: "UAH",
-      includedGuests: 2,
-      extraGuestFee: 0,
-      commissionPct: 10,
-      idempotencyKey: "idem-race-001",
-    });
-
-    // 5 concurrent identical create calls -> exact same orderId, only 1 non-idempotent creation
+    // 5 concurrent identical createOrderAtomic calls -> exact same orderId, only 1 non-idempotent creation
     const createResults = await Promise.all(
-      Array.from({ length: 5 }, () =>
-        apiJson("/api/payments/create", { method: "POST", body: createPayload }),
+      Array.from({ length: 5 }, (_, idx) =>
+        seedLegacyPaymentOrder({
+          orderId: `ROV-RACE-001-${idx}`,
+          bookingId: "BK-RACE-001",
+          listingTitle: "Еко-садиба Полтавщина",
+          amount: 3600,
+          idempotencyKey: "idem-race-001",
+        }),
       ),
     );
-    const orderIds = new Set(
-      createResults.map((r) => String((r.data["order"] as Record<string, unknown>)["orderId"])),
-    );
+    const orderIds = new Set(createResults.map((r) => r.order.orderId));
     expect(orderIds.size).toBe(1);
-    expect(createResults.filter((r) => r.data["idempotentHit"] === false)).toHaveLength(1);
-    expect(createResults.filter((r) => r.data["idempotentHit"] === true)).toHaveLength(4);
+    expect(createResults.filter((r) => r.idempotentHit === false)).toHaveLength(1);
+    expect(createResults.filter((r) => r.idempotentHit === true)).toHaveLength(4);
 
-    const orderId = [...orderIds][0]!;
-    const sandboxPay = createResults.find((r) => r.data["sandboxWebhookPay"])!.data[
-      "sandboxWebhookPay"
-    ] as { payload: string; signature: string };
+    const winner = createResults.find((r) => !r.idempotentHit)!;
+    const orderId = winner.order.orderId;
+    const sandboxPay = winner.sandboxWebhookPay;
 
     // 5 concurrent identical webhook deliveries -> exactly 1 processed, 4 deduplicated
     const webhookResults = await Promise.all(
@@ -408,31 +445,16 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
     expect(canTransitionPaymentStatus("cancelled", "paid")).toBe(false);
 
     // 2. End-to-end webhook proof: stale failed webhook after Approved payment MUST NOT downgrade order
-    const created = await apiJson("/api/payments/create", {
-      method: "POST",
-      body: JSON.stringify({
-        bookingId: "BK-MONO-001",
-        listingId: "L-1",
-        listingTitle: "Глемпінг Карпати",
-        travelerName: "Софія",
-        travelerEmail: "sofia@example.com",
-        from: "2026-11-01",
-        to: "2026-11-03",
-        guests: 2,
-        price: 2200,
-        currency: "UAH",
-        includedGuests: 2,
-        extraGuestFee: 0,
-        commissionPct: 10,
-        idempotencyKey: "idem-mono-001",
-      }),
+    const created = await seedLegacyPaymentOrder({
+      orderId: "ROV-MONO-001",
+      bookingId: "BK-MONO-001",
+      listingTitle: "Глемпінг Карпати",
+      amount: 4400,
+      idempotencyKey: "idem-mono-001",
     });
-    const orderId = String((created.data["order"] as Record<string, unknown>)["orderId"]);
-    const sandboxPay = created.data["sandboxWebhookPay"] as { payload: string; signature: string };
-    const sandboxFail = created.data["sandboxWebhookFail"] as {
-      payload: string;
-      signature: string;
-    };
+    const orderId = created.order.orderId;
+    const sandboxPay = created.sandboxWebhookPay;
+    const sandboxFail = created.sandboxWebhookFail;
 
     const payRes = await apiJson("/api/webhooks/payments?provider=test_sandbox", {
       method: "POST",
@@ -488,59 +510,28 @@ describe("Stage 2 — Commercial Server API, Persistent Storage, WayForPay & Aut
       "https://rovvela.com/api/webhooks/payments?provider=wayforpay",
     );
 
-    // 2. Create WayForPay payment order -> verify official Purchase payload & HMAC-MD5 signature
-    const created = await apiJson("/api/payments/create", {
+    // 2. Online stay payment creation is blocked (HTTP 410), while legacy WayForPay orders remain verifiable via webhook/CHECK_STATUS/REFUND
+    const blockedCreate = await apiJson("/api/payments/create", {
       method: "POST",
       body: JSON.stringify({
         bookingId: "BK-WFP-001",
         listingId: "L-1",
-        listingTitle: "Шале Буковель",
-        travelerName: "Андрій",
-        travelerEmail: "andriy@example.com",
-        from: "2026-09-10",
-        to: "2026-09-12",
-        guests: 2,
         price: 3000,
-        currency: "UAH",
-        includedGuests: 2,
-        extraGuestFee: 0,
-        commissionPct: 12,
-        idempotencyKey: "idem-wfp-001",
       }),
     });
-    expect(created.status).toBe(201);
-    // Sandbox shortcut tokens MUST NOT be issued when WayForPay is active
-    expect(created.data["sandboxWebhookPay"]).toBeUndefined();
+    expect(blockedCreate.status).toBe(410);
+    expect(blockedCreate.data["code"]).toBe("STAY_ONLINE_PAYMENTS_DISABLED");
 
-    const order = created.data["order"] as Record<string, unknown>;
-    expect(order["provider"]).toBe("wayforpay");
-    expect(order["mode"]).toBe("test");
-    expect(order["amount"]).toBe(6000);
-    const orderId = String(order["orderId"]);
-    const p = order["providerPayload"] as Record<string, string>;
-    expect(p["gatewayUrl"]).toBe("https://secure.wayforpay.com/pay");
-    expect(p["merchantAccount"]).toBe(merchantAccount);
-    expect(p["merchantDomainName"]).toBe("rovvela.com");
-    expect(p["serviceUrl"]).toBe("https://rovvela.com/api/webhooks/payments?provider=wayforpay");
-    expect(p["returnUrl"]).toBe(`https://rovvela.com/pay/${orderId}`);
-    expect(p["productCount[]"]).toBe("1");
-    expect(p["productPrice[]"]).toBe("6000");
-
-    const expectedPurchaseSig = signWayForPayFields(
-      [
-        merchantAccount,
-        "rovvela.com",
-        orderId,
-        p["orderDate"]!,
-        "6000",
-        "UAH",
-        p["productName[]"]!,
-        "1",
-        "6000",
-      ],
-      secretKey,
-    );
-    expect(p["merchantSignature"]).toBe(expectedPurchaseSig);
+    const seeded = await seedLegacyPaymentOrder({
+      orderId: "ROV-WFP-LEGACY-001",
+      bookingId: "BK-WFP-001",
+      listingTitle: "Шале Буковель",
+      amount: 6000,
+      commissionPct: 12,
+      provider: "wayforpay",
+      idempotencyKey: "idem-wfp-001",
+    });
+    const orderId = seeded.order.orderId;
 
     // 3. Forged WayForPay webhook signature -> 401
     const badSig = await apiJson("/api/webhooks/payments?provider=wayforpay", {

@@ -1,0 +1,85 @@
+import { writeFileSync } from "node:fs";
+import path from "node:path";
+import tailwindcss from "@tailwindcss/vite";
+import viteReact from "@vitejs/plugin-react";
+import { defineConfig, type Plugin } from "vite";
+import tsconfigPaths from "vite-tsconfig-paths";
+
+function normalizeBasePath(raw: string | undefined): string {
+  const trimmed = (raw ?? "/").trim();
+  if (!trimmed || trimmed === "/") return "/";
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withLeading.endsWith("/") ? withLeading : `${withLeading}/`;
+}
+
+function buildSpa404Html(basePath: string): string {
+  const safeBaseJson = JSON.stringify(basePath);
+  return `<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>ROVVELA</title>
+    <script>
+      (function () {
+        var base = ${safeBaseJson};
+        var loc = window.location;
+        var fullPath = loc.pathname + loc.search + loc.hash;
+        if (loc.pathname === base || loc.pathname === base + "index.html") {
+          return;
+        }
+        var stored = false;
+        try {
+          window.sessionStorage.setItem("rovvela:gh-pages-redirect", fullPath);
+          stored = true;
+        } catch (_err) {
+          stored = false;
+        }
+        if (stored) {
+          loc.replace(base);
+        } else {
+          loc.replace(base + "?__ghp=" + encodeURIComponent(fullPath));
+        }
+      })();
+    </script>
+  </head>
+  <body></body>
+</html>
+`;
+}
+
+function githubPagesSpaPlugin(basePath: string, outDir: string): Plugin {
+  return {
+    name: "rovvela-github-pages-spa",
+    closeBundle() {
+      const absOutDir = path.resolve(process.cwd(), outDir);
+      writeFileSync(path.join(absOutDir, ".nojekyll"), "", "utf8");
+      writeFileSync(path.join(absOutDir, "404.html"), buildSpa404Html(basePath), "utf8");
+    },
+  };
+}
+
+const basePath = normalizeBasePath(process.env["VITE_BASE_PATH"]);
+
+export default defineConfig({
+  base: basePath,
+  plugins: [
+    tsconfigPaths(),
+    tailwindcss(),
+    viteReact(),
+    githubPagesSpaPlugin(basePath, "dist"),
+  ],
+  define: {
+    "import.meta.env.VITE_STATIC_SPA": JSON.stringify("true"),
+  },
+  resolve: {
+    alias: {
+      "@": path.resolve(process.cwd(), "src"),
+    },
+  },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    sourcemap: false,
+  },
+});

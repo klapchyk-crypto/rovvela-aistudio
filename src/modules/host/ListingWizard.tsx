@@ -28,12 +28,30 @@ import {
   type UploadStage,
 } from "@/lib/storage";
 import { cn } from "@/lib/utils";
-import { AMENITY_LABELS, CATEGORIES, CATEGORY_MAP, CANCELLATION } from "../shared/catalog";
+import {
+  AMENITY_LABELS,
+  CATEGORIES,
+  CATEGORY_MAP,
+  CANCELLATION,
+  DIRECT_PAYMENT_METHODS,
+  DIRECT_PAYMENT_METHOD_LABELS,
+} from "../shared/catalog";
 import { money } from "../shared/format";
 import { galleryFor } from "../shared/photos";
 import { validateForm } from "../shared/rules";
-import { clearDraft, emptyForm, getState, saveDraft, submitDraft, useApp } from "../shared/store";
-import type { CategoryId, Currency, ListingForm } from "../shared/types";
+import {
+  acceptHostLegalAgreement,
+  clearDraft,
+  currentUser,
+  emptyForm,
+  getCurrentHostAgreementVersion,
+  getState,
+  hasAcceptedCurrentHostAgreement,
+  saveDraft,
+  submitDraft,
+  useApp,
+} from "../shared/store";
+import type { CategoryId, Currency, DirectPaymentMethod, ListingForm } from "../shared/types";
 import {
   formatSettlementSubtitle,
   settlementShortType,
@@ -267,15 +285,41 @@ export function ListingWizard() {
       [key]: form[key].includes(v) ? form[key].filter((a) => a !== v) : [...form[key], v],
     });
 
+  const me = currentUser(app);
+  const activeHostVersion = getCurrentHostAgreementVersion(app);
+  const hostAgreementAccepted = hasAcceptedCurrentHostAgreement(me, app.legalDocs);
+
+  const togglePaymentMethod = (method: DirectPaymentMethod) => {
+    const current = form.acceptedPaymentMethods?.length
+      ? form.acceptedPaymentMethods
+      : (["cash", "card_to_owner"] as DirectPaymentMethod[]);
+    if (current.includes(method)) {
+      if (current.length <= 1) {
+        toast.info("Залиште щонайменше один спосіб оплати при заселенні");
+        return;
+      }
+      patch({ acceptedPaymentMethods: current.filter((m) => m !== method) });
+    } else {
+      patch({ acceptedPaymentMethods: [...current, method] });
+    }
+  };
+
   const send = () => {
     if (issues.length || !agreed) {
       setShowErrors(true);
-      toast.error(issues.length ? "Перевірте незаповнені поля" : "Погодьтеся з правилами платформи");
+      toast.error(
+        issues.length
+          ? "Перевірте незаповнені поля"
+          : `Погодьтеся з «Умовами співпраці власника з ROVVELA» (v${activeHostVersion}) та правилами платформи`,
+      );
       return;
     }
     saveDraft({ listingId, form, step, agreed, savedAt: "" });
     let submittedId = "";
     try {
+      if (!hostAgreementAccepted) {
+        acceptHostLegalAgreement(activeHostVersion);
+      }
       submittedId = submitDraft();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "Не вдалося опублікувати об’єкт");
@@ -995,6 +1039,47 @@ export function ListingWizard() {
                     />
                   </Field>
                 </div>
+                <div className="space-y-2 rounded-lg border bg-secondary/30 p-3.5 sm:col-span-2">
+                  <p className="text-sm font-medium">
+                    Способи оплати проживання безпосередньо власнику при заселенні *
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    На ROVVELA гості розраховуються безпосередньо з власником. Оберіть способи, які
+                    ви приймаєте:
+                  </p>
+                  <div className="grid gap-2 sm:grid-cols-3">
+                    {DIRECT_PAYMENT_METHODS.map((m) => {
+                      const active = (
+                        form.acceptedPaymentMethods ?? ["cash", "card_to_owner"]
+                      ).includes(m.id);
+                      return (
+                        <label
+                          key={m.id}
+                          className={cn(
+                            "flex cursor-pointer items-center gap-2 rounded-lg border bg-card p-2.5 text-xs",
+                            active && "border-primary/50 bg-primary/5",
+                          )}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={active}
+                            onChange={() => togglePaymentMethod(m.id)}
+                            className="size-4 accent-primary"
+                          />
+                          <span>{DIRECT_PAYMENT_METHOD_LABELS[m.id] ?? m.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  <Field label="Інструкції щодо оплати при заселенні (необов'язково)">
+                    <input
+                      value={form.paymentInstructions ?? ""}
+                      onChange={(e) => patch({ paymentInstructions: e.target.value })}
+                      placeholder="Наприклад: оплата готівкою або на картку при передачі ключів"
+                      className={inputClass}
+                    />
+                  </Field>
+                </div>
               </div>
             )}
 
@@ -1151,7 +1236,7 @@ export function ListingWizard() {
                     Усі обов'язкові поля заповнено
                   </div>
                 )}
-                <label className="flex cursor-pointer items-start gap-2 text-sm">
+                <label className="flex cursor-pointer items-start gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3 text-sm">
                   <input
                     type="checkbox"
                     checked={agreed}
@@ -1160,8 +1245,12 @@ export function ListingWizard() {
                   />
                   <span>
                     Підтверджую достовірність даних і приймаю{" "}
-                    <Link to="/legal/$slug" params={{ slug: "host-terms" }} className="underline">
-                      Умови для власників
+                    <Link
+                      to="/legal/$slug"
+                      params={{ slug: "host-terms" }}
+                      className="font-medium underline"
+                    >
+                      Умови співпраці власника з ROVVELA (v{activeHostVersion})
                     </Link>{" "}
                     та{" "}
                     <Link
@@ -1171,7 +1260,13 @@ export function ListingWizard() {
                     >
                       Правила платформи ROVVELA
                     </Link>
-                    .
+                    , включно з розрахунками напряму з гостями, сплатою комісії ROVVELA за фактично
+                    завершені проживання та підтвердженням факту проживання.
+                    <span className="mt-1 block text-xs text-muted-foreground">
+                      {hostAgreementAccepted
+                        ? `Чинна версія угоди (v${activeHostVersion}) вже зафіксована у вашому профілі.`
+                        : `Електронне прийняття фіксується в обліковому записі з версією документа та часом прийняття (не є КЕП).`}
+                    </span>
                   </span>
                 </label>
                 <p className="rounded-lg bg-muted p-3 text-xs text-muted-foreground">

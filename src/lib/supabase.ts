@@ -118,7 +118,11 @@ function resolvePublicSupabaseConfig(): { url: string; key: string } {
 
 export async function ensurePublicSupabaseConfigLoaded(): Promise<boolean> {
   if (isSupabaseConfigured()) return true;
-  if (typeof window === "undefined" || import.meta.env.MODE === "test") {
+  if (
+    typeof window === "undefined" ||
+    import.meta.env.MODE === "test" ||
+    import.meta.env["VITE_STATIC_SPA"] === "true"
+  ) {
     return false;
   }
   if (!runtimeFetchPromise) {
@@ -766,7 +770,7 @@ export function subscribeAuthState(
     if (
       typeof window !== "undefined" &&
       window.location.search &&
-      window.location.pathname !== "/auth/callback"
+      !window.location.pathname.endsWith("/auth/callback")
     ) {
       const params = new URLSearchParams(window.location.search);
       const tokenHash = params.get("token_hash");

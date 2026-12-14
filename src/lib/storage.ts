@@ -412,6 +412,9 @@ async function bytesToBase64Header(blob: Blob): Promise<string> {
 }
 
 async function verifyUploadWithServer(blob: Blob, mimeType: string, fileName: string): Promise<void> {
+  if (import.meta.env["VITE_STATIC_SPA"] === "true") {
+    return;
+  }
   try {
     const token = await getAccessToken();
     const headerBase64 = await bytesToBase64Header(blob);

@@ -13,9 +13,11 @@ import { useEffect, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
 import { Toaster } from "@/components/ui/sonner";
-import { SITE_BRAND } from "@/lib/site-config";
+import { getAppBasePath, resolvePublicAssetUrl, SITE_BRAND } from "@/lib/site-config";
 import { toast } from "sonner";
 import { initSupabaseSync, onSaveError } from "@/modules/shared/store";
+
+const IS_STATIC_SPA = import.meta.env["VITE_STATIC_SPA"] === "true";
 
 function NotFoundComponent() {
   return (
@@ -66,7 +68,7 @@ function ErrorComponent({ error, reset }: ErrorComponentProps) {
             Спробувати ще раз
           </button>
           <a
-            href="/"
+            href={getAppBasePath() ? `${getAppBasePath()}/` : "/"}
             className="inline-flex items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent"
           >
             На головну
@@ -100,7 +102,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
         rel: "stylesheet",
         href: appCss,
       },
-      { rel: "icon", href: "/favicon.svg", type: "image/svg+xml" },
+      { rel: "icon", href: resolvePublicAssetUrl("favicon.svg"), type: "image/svg+xml" },
       { rel: "preconnect", href: "https://fonts.googleapis.com" },
       { rel: "preconnect", href: "https://fonts.gstatic.com", crossOrigin: "anonymous" },
       {
@@ -116,6 +118,9 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 });
 
 function RootShell({ children }: { children: ReactNode }) {
+  if (IS_STATIC_SPA) {
+    return <>{children}</>;
+  }
   return (
     <html lang="uk">
       <head>

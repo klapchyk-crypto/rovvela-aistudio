@@ -134,10 +134,39 @@ export function resolveAuthOrigin(options?: ResolveAuthOriginOptions): string {
 }
 
 /**
+ * Returns the normalized Vite base path prefix without a trailing slash:
+ * - "" for root deployments ("/")
+ * - "/repo-name" for subpath deployments (e.g. GitHub Pages "/repo-name/")
+ */
+export function getAppBasePath(rawBase?: string): string {
+  const source =
+    rawBase !== undefined
+      ? rawBase
+      : typeof import.meta !== "undefined" && import.meta.env
+        ? String(import.meta.env.BASE_URL ?? "/")
+        : "/";
+  const trimmed = source.trim();
+  if (!trimmed || trimmed === "/") return "";
+  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
+  return withLeading.replace(/\/+$/, "");
+}
+
+/**
+ * Resolves a public/ static asset path relative to the active Vite base path
+ * (e.g. "data/ua-settlements.json" -> "/data/ua-settlements.json" or "/repo/data/ua-settlements.json").
+ */
+export function resolvePublicAssetUrl(assetPath: string, rawBase?: string): string {
+  const cleanAsset = assetPath.replace(/^\/+/, "");
+  const basePrefix = getAppBasePath(rawBase);
+  return `${basePrefix}/${cleanAsset}`;
+}
+
+/**
  * Resolves the safe runtime redirect URL for Supabase Auth callbacks
- * (OAuth login, email confirmation, password recovery).
+ * (OAuth login, email confirmation, password recovery), preserving subpath base if deployed on GitHub Pages.
  */
 export function getAuthRedirectUrl(pathname = "/login"): string {
+  const basePrefix = getAppBasePath();
   const normalizedPath = pathname.startsWith("/") ? pathname : `/${pathname}`;
-  return `${resolveAuthOrigin()}${normalizedPath}`;
+  return `${resolveAuthOrigin()}${basePrefix}${normalizedPath}`;
 }

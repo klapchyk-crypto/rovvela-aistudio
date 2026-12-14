@@ -3,10 +3,13 @@ import type {
   Booking,
   Cancellation,
   CategoryId,
+  CommissionEntry,
+  CommissionPayment,
   Listing,
   Payment,
   PayoutRequest,
   Settings,
+  User,
 } from "./types";
 
 export const DEFAULT_COMMISSION_PCT = 10;
@@ -76,15 +79,17 @@ export interface FinancialFilterParams {
 type Priced = Pick<Listing, "price" | "seasonal" | "includedGuests" | "extraGuestFee">;
 
 /**
- * Resolves effective ROVELA commission percentage with strict precedence:
+ * Resolves effective ROVVELA commission percentage with strict precedence:
  * 1. Listing-specific override (`listing.commissionOverridePct`)
- * 2. Category override (`settings.categoryCommissions[listing.category]`)
- * 3. Platform-wide setting (`settings.commissionPct`)
- * 4. Fallback default (10%)
+ * 2. Individual host override (`host.commissionOverridePct`)
+ * 3. Category override (`settings.categoryCommissions[listing.category]`)
+ * 4. Platform-wide setting (`settings.commissionPct`)
+ * 5. Fallback default (10%)
  */
 export function resolveEffectiveCommissionPct(
   settings?: Pick<Settings, "commissionPct" | "categoryCommissions"> | null,
   listing?: Pick<Listing, "category" | "commissionOverridePct"> | null,
+  host?: Pick<User, "commissionOverridePct"> | null,
 ): number {
   if (
     listing &&
@@ -92,6 +97,13 @@ export function resolveEffectiveCommissionPct(
     Number.isFinite(listing.commissionOverridePct)
   ) {
     return clampPercent(listing.commissionOverridePct, 0, 50);
+  }
+  if (
+    host &&
+    typeof host.commissionOverridePct === "number" &&
+    Number.isFinite(host.commissionOverridePct)
+  ) {
+    return clampPercent(host.commissionOverridePct, 0, 50);
   }
   const catRate =
     listing?.category && settings?.categoryCommissions
@@ -509,6 +521,165 @@ export function hasBlockedNight(blocked: string[], from: string, to: string): bo
   const nights = nightsBetween(from, to);
   for (let i = 0; i < nights; i++) if (blocked.includes(addDays(from, i))) return true;
   return false;
+}
+
+export interface HostCommissionSummary {
+  totalAccrued: number;
+  totalPaid: number;
+  currentDebt: number;
+  overdueDebt: number;
+  overdueCount: number;
+  nextDueAt: string | null;
+  completedStayTurnover: number;
+  upcomingCount: number;
+  activeStaysCount: number;
+  awaitingConfirmationCount: number;
+  completedCount: number;
+  cancelledCount: number;
+  noShowCount: number;
+  disputedCount: number;
+}
+
+export function calcHostCommissionSummary(
+  bookings: Booking[],
+  entries: CommissionEntry[],
+  referenceIsoDate?: string,
+): HostCommissionSummary {
+  const nowIso = referenceIsoDate
+    ? `${referenceIsoDate.slice(0, 10)}T23:59:59Z`
+    : new Date().toISOString();
+  const liveBookings = bookings.filter((b) => !b.isTest);
+  const liveEntries = entries.filter((e) => !e.isTest);
+
+  let totalAccrued = 0;
+  let totalPaid = 0;
+  let currentDebt = 0;
+  let overdueDebt = 0;
+  let overdueCount = 0;
+  let nextDueAt: string | null = null;
+
+  for (const e of liveEntries) {
+    if (e.status === "waived") continue;
+    const dueAmount = Math.max(0, e.commissionAmount);
+    const paid = Math.min(dueAmount, Math.max(0, e.paidAmount));
+    const remaining = Math.max(0, Math.round((dueAmount - paid) * 100) / 100);
+    totalAccrued += dueAmount;
+    totalPaid += paid;
+    if (e.status !== "paid" && remaining > 0) {
+      currentDebt += remaining;
+      if (e.status === "overdue" || e.dueAt < nowIso) {
+        overdueDebt += remaining;
+        overdueCount += 1;
+      }
+      if (!nextDueAt || e.dueAt < nextDueAt) {
+        nextDueAt = e.dueAt;
+      }
+    }
+  }
+
+  let completedStayTurnover = 0;
+  let upcomingCount = 0;
+  let activeStaysCount = 0;
+  let awaitingConfirmationCount = 0;
+  let completedCount = 0;
+  let cancelledCount = 0;
+  let noShowCount = 0;
+  let disputedCount = 0;
+
+  for (const b of liveBookings) {
+    if (b.status === "confirmed" || b.status === "pending") upcomingCount += 1;
+    else if (b.status === "checked_in") activeStaysCount += 1;
+    else if (b.status === "awaiting_stay_confirmation") awaitingConfirmationCount += 1;
+    else if (b.status === "completed" || b.status === "early_checkout") {
+      completedCount += 1;
+      completedStayTurnover += b.actualTotalAmount ?? b.total;
+    } else if (b.status === "cancelled" || b.status === "rejected") cancelledCount += 1;
+    else if (b.status === "no_show") noShowCount += 1;
+    else if (b.status === "needs_review") disputedCount += 1;
+  }
+
+  return {
+    totalAccrued: Math.round(totalAccrued),
+    totalPaid: Math.round(totalPaid),
+    currentDebt: Math.round(currentDebt),
+    overdueDebt: Math.round(overdueDebt),
+    overdueCount,
+    nextDueAt,
+    completedStayTurnover: Math.round(completedStayTurnover),
+    upcomingCount,
+    activeStaysCount,
+    awaitingConfirmationCount,
+    completedCount,
+    cancelledCount,
+    noShowCount,
+    disputedCount,
+  };
+}
+
+export interface ControlCommissionMetrics {
+  totalAccrued: number;
+  totalReceived: number;
+  totalDebt: number;
+  totalOverdue: number;
+  overdueEntriesCount: number;
+  hostsWithDebtCount: number;
+  disputedBookingsCount: number;
+  completedStaysTurnover: number;
+  receiptsCount: number;
+}
+
+export function calcControlCommissionMetrics(
+  bookings: Booking[],
+  entries: CommissionEntry[],
+  payments: CommissionPayment[],
+  referenceIsoDate?: string,
+): ControlCommissionMetrics {
+  const nowIso = referenceIsoDate
+    ? `${referenceIsoDate.slice(0, 10)}T23:59:59Z`
+    : new Date().toISOString();
+  const liveEntries = entries.filter((e) => !e.isTest && e.status !== "waived");
+  let totalAccrued = 0;
+  let totalReceived = 0;
+  let totalDebt = 0;
+  let totalOverdue = 0;
+  let overdueEntriesCount = 0;
+  const hostsWithDebt = new Set<string>();
+
+  for (const e of liveEntries) {
+    const due = Math.max(0, e.commissionAmount);
+    const paid = Math.min(due, Math.max(0, e.paidAmount));
+    const rem = Math.max(0, due - paid);
+    totalAccrued += due;
+    totalReceived += paid;
+    if (e.status !== "paid" && rem > 0) {
+      totalDebt += rem;
+      hostsWithDebt.add(e.hostId);
+      if (e.status === "overdue" || e.dueAt < nowIso) {
+        totalOverdue += rem;
+        overdueEntriesCount += 1;
+      }
+    }
+  }
+
+  const liveBookings = bookings.filter((b) => !b.isTest);
+  const disputedBookingsCount = liveBookings.filter(
+    (b) => b.status === "needs_review" || b.hostPaymentStatus === "disputed",
+  ).length;
+  const completedStaysTurnover = liveBookings
+    .filter((b) => b.status === "completed" || b.status === "early_checkout")
+    .reduce((sum, b) => sum + (b.actualTotalAmount ?? b.total), 0);
+
+  return {
+    totalAccrued: Math.round(totalAccrued),
+    totalReceived: Math.round(totalReceived),
+    totalDebt: Math.round(totalDebt),
+    totalOverdue: Math.round(totalOverdue),
+    overdueEntriesCount,
+    hostsWithDebtCount: hostsWithDebt.size,
+    disputedBookingsCount,
+    completedStaysTurnover: Math.round(completedStaysTurnover),
+    receiptsCount: payments.length,
+  };
 }
 
 export type CategoryCommissionMap = Partial<Record<CategoryId, number>>;

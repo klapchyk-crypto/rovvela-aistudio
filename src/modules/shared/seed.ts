@@ -1,11 +1,12 @@
 import { SITE_BRAND, SITE_EMAILS } from "@/lib/site-config";
 import { CATEGORY_MAP, DEMO_ACCOUNT } from "./catalog";
 import { addDays } from "./format";
-import { DEFAULT_LEGAL_DOCS } from "./legal-defaults";
+import { CURRENT_HOST_LEGAL_VERSION, DEFAULT_LEGAL_DOCS } from "./legal-defaults";
 import { galleryFor } from "./photos";
 import type {
-  AppState, AuditEntry, Booking, BookingStatus, CategoryId, HostNotice, Listing, ListingStatus,
-  Payment, Region, Review, Thread, Ticket, User,
+  AppState, AuditEntry, Booking, BookingStatus, CategoryId, CommissionEntry, CommissionPayment,
+  CommissionRateChange, HostNotice, Listing, ListingStatus, Payment, Region, Review, Thread,
+  Ticket, User,
 } from "./types";
 
 export const STATE_VERSION = 3;
@@ -161,6 +162,13 @@ export function buildSeed(): AppState {
       { at: iso(addDays(DEMO_TODAY, -int(7, 20))), text: role === "host" ? "Відповів(ла) на повідомлення гостя" : "Додав(ла) об'єкт до обраного" },
       { at: iso(addDays(DEMO_TODAY, -int(21, 60))), text: "Оновив(ла) дані профілю" },
     ],
+    ...(role === "host"
+      ? {
+          canHost: true,
+          hostTermsVersion: CURRENT_HOST_LEGAL_VERSION,
+          hostTermsAcceptedAt: iso(addDays(DEMO_TODAY, -int(10, 90)), "11:00"),
+        }
+      : {}),
   });
   HOSTS.forEach((n, i) => users.push(mkUser(`h-${i + 1}`, n, "host", i)));
   TRAVELERS.forEach((n, i) => users.push(mkUser(`t-${i + 1}`, n, "traveler", i)));
@@ -233,6 +241,8 @@ export function buildSeed(): AppState {
       cancellation: pick(["flexible", "moderate", "moderate", "strict"] as const),
       checkIn: "15:00",
       checkOut: "11:00",
+      acceptedPaymentMethods: ["cash", "card_to_owner"],
+      paymentInstructions: "",
       blockedDates: [addDays(DEMO_TODAY, int(4, 9)), addDays(DEMO_TODAY, int(10, 16))],
       seasonal: price > 2500 ? [{ id: `s-${i}`, from: "2026-12-28", to: "2027-01-08", price: Math.round(price * 1.4 / 100) * 100 }] : [],
       rating: live ? Math.round((4.3 + rnd() * 0.7) * 10) / 10 : 0,
@@ -266,7 +276,12 @@ export function buildSeed(): AppState {
       nights,
       total,
       commission: Math.round(total * 0.1),
+      commissionPct: 10,
       status,
+      paymentMethod: i % 2 === 0 ? "cash" : "card_to_owner",
+      hostPaymentStatus: status === "completed" ? "owner_confirmed" : "awaiting_onsite",
+      hostStayConfirmation: status === "completed" ? "confirmed" : "pending",
+      travelerStayConfirmation: status === "completed" ? "confirmed" : "pending",
       createdAt: iso(addDays(from, -int(3, 30)), `${String(int(8, 22)).padStart(2, "0")}:15`),
     });
   }
@@ -274,7 +289,50 @@ export function buildSeed(): AppState {
 
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const payments: Payment[] = [];
+  const commissionEntries: CommissionEntry[] = [];
+  const commissionPayments: CommissionPayment[] = [];
+  let commIdx = 0;
   bookings.forEach((b) => {
+    if (b.status === "completed") {
+      commIdx += 1;
+      const accruedAt = iso(addDays(b.to, 1), "10:00");
+      const dueAt = addDays(b.to, 15);
+      const isPaid = commIdx % 3 !== 0;
+      const isOverdue = !isPaid && dueAt < DEMO_TODAY;
+      const entryId = `CE-${b.id.slice(3)}`;
+      commissionEntries.push({
+        id: entryId,
+        bookingId: b.id,
+        listingId: b.listingId,
+        hostId: b.hostId,
+        bookingTotal: b.total,
+        commissionPct: b.commissionPct ?? 10,
+        commissionAmount: b.commission,
+        paidAmount: isPaid ? b.commission : 0,
+        currency: "UAH",
+        status: isPaid ? "paid" : isOverdue ? "overdue" : "unpaid",
+        accruedAt,
+        dueAt,
+        ...(isPaid ? { paidAt: iso(addDays(b.to, 5), "14:20") } : {}),
+        createdAt: accruedAt,
+        updatedAt: accruedAt,
+      });
+      if (isPaid) {
+        commissionPayments.push({
+          id: `CP-${b.id.slice(3)}`,
+          commissionEntryId: entryId,
+          bookingId: b.id,
+          hostId: b.hostId,
+          amount: b.commission,
+          currency: "UAH",
+          paymentDate: addDays(b.to, 5),
+          reference: `BANK-${10400 + commIdx}`,
+          note: "Переказ комісії підтверджено (демо)",
+          confirmedBy: "Ірина Бондар",
+          createdAt: iso(addDays(b.to, 5), "14:20"),
+        });
+      }
+    }
     if (b.status === "pending") return;
     const paidAt = b.createdAt;
     payments.push({ id: `P-${b.id.slice(3)}`, bookingId: b.id, type: "payment", amount: b.total, status: "success", at: paidAt, party: name(b.travelerId) });
@@ -286,6 +344,21 @@ export function buildSeed(): AppState {
     payments.push({ id: `O-${b.id.slice(3)}`, bookingId: b.id, type: "payout", amount: b.total - b.commission, status: b.status === "completed" ? "success" : "pending", at: iso(addDays(b.to, 1), "09:00"), party: name(b.hostId) });
   });
   payments.sort((a, b) => b.at.localeCompare(a.at));
+  commissionEntries.sort((a, b) => b.accruedAt.localeCompare(a.accruedAt));
+  commissionPayments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  const commissionRateHistory: CommissionRateChange[] = [
+    {
+      id: "crh-1",
+      scope: "global",
+      targetLabel: "Глобальна ставка платформи",
+      oldPct: null,
+      newPct: 10,
+      reason: "Базова ставка комісії ROVVELA за завершені проживання",
+      changedBy: "Ірина Бондар",
+      changedAt: iso(addDays(DEMO_TODAY, -90), "09:00"),
+    },
+  ];
 
   const reviews: Review[] = [];
   for (let i = 0; i < 34; i++) {
@@ -385,6 +458,9 @@ export function buildSeed(): AppState {
     bookings,
     payments,
     payoutRequests: [],
+    commissionEntries,
+    commissionPayments,
+    commissionRateHistory,
     notifications: [],
     legalDocs: DEFAULT_LEGAL_DOCS,
     legalDocVersions: [],
@@ -403,7 +479,12 @@ export function buildSeed(): AppState {
       supportEmail: SITE_EMAILS.support,
       defaultCurrency: "UAH",
       commissionPct: 10,
-      providerFeePct: 2,
+      providerFeePct: 0,
+      commissionDueDays: 14,
+      overdueRestrictionDays: 14,
+      stayConfirmationWindowDays: 5,
+      hostCommissionOnlinePayEnabled: false,
+      livePaymentsEnabled: false,
       premoderation: false,
       minPhotos: 3,
       maxPhotos: 10,

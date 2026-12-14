@@ -2,8 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { Minus, Plus, FlaskConical } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/utils";
-import { BOOKING_LABELS, STATUS_LABELS } from "../catalog";
-import type { BookingStatus, ListingStatus } from "../types";
+import { BOOKING_LABELS, COMMISSION_STATUS_LABELS, STATUS_LABELS } from "../catalog";
+import type { BookingStatus, CommissionEntryStatus, ListingStatus } from "../types";
 
 export function Logo({ sub, light = false, to = "/" }: { sub?: string; light?: boolean; to?: "/" | "/host" | "/control" }) {
   return (
@@ -58,11 +58,29 @@ const LISTING_TONE: Record<ListingStatus, Tone> = {
   archived: "neutral",
 };
 const BOOKING_TONE: Record<BookingStatus, Tone> = {
-  awaiting_payment: "ember",
+  awaiting_payment: "neutral",
   pending: "warning",
   confirmed: "info",
+  checked_in: "info",
+  awaiting_stay_confirmation: "ember",
   completed: "success",
+  needs_review: "danger",
+  no_show: "danger",
+  early_checkout: "warning",
   rejected: "danger",
+  cancelled: "neutral",
+};
+
+const COMMISSION_TONE: Record<CommissionEntryStatus, Tone> = {
+  unpaid: "warning",
+  accrued: "warning",
+  partial: "info",
+  partially_paid: "info",
+  paid: "success",
+  overdue: "danger",
+  waived: "neutral",
+  adjusted: "ember",
+  disputed: "danger",
   cancelled: "neutral",
 };
 
@@ -71,6 +89,9 @@ export const ListingStatusPill = ({ status }: { status: ListingStatus }) => (
 );
 export const BookingStatusPill = ({ status }: { status: BookingStatus }) => (
   <Pill tone={BOOKING_TONE[status]}>{BOOKING_LABELS[status]}</Pill>
+);
+export const CommissionStatusPill = ({ status }: { status: CommissionEntryStatus }) => (
+  <Pill tone={COMMISSION_TONE[status]}>{COMMISSION_STATUS_LABELS[status]}</Pill>
 );
 
 export function DemoTag({ children = "Демо-дані", className }: { children?: ReactNode; className?: string }) {

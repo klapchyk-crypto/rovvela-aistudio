@@ -57,8 +57,8 @@ describe("ROVVELA Calendar, Pricing, Booking Workflow & Notifications", () => {
 
   it("allows owner to close/open 1 date with reason and blocks travelers from booking it", () => {
     const listing = getPublishedHostListing();
-    const targetDay = futureDate(25);
-    const checkOut = futureDate(27);
+    const targetDay = futureDate(150);
+    const checkOut = futureDate(152);
 
     setRole("host");
     toggleBlockedDate(listing.id, targetDay, "Ремонт / обслуговування");
@@ -79,10 +79,10 @@ describe("ROVVELA Calendar, Pricing, Booking Workflow & Notifications", () => {
     expect(reopened.blockedDates).not.toContain(targetDay);
     expect(reopened.blockedReasons?.[targetDay]).toBeUndefined();
 
-    // Now traveler can book it
+    // Now traveler can book it -> auto-confirmed immediately
     setRole("traveler");
     const bid = createBooking(listing.id, targetDay, checkOut, 2);
-    expect(getState().bookings.find((b) => b.id === bid)?.status).toBe("pending");
+    expect(getState().bookings.find((b) => b.id === bid)?.status).toBe("confirmed");
   });
 
   it("supports closing an entire month, multiple months, and partially reopening dates inside a closed month", () => {
@@ -169,14 +169,14 @@ describe("ROVVELA Calendar, Pricing, Booking Workflow & Notifications", () => {
     setRole("host");
     setBookingStatus(bookingA, "confirmed");
 
-    // Booking B: d13 -> d16 (check-in on A's check-out day) MUST succeed
+    // Booking B: d13 -> d16 (check-in on A's check-out day) MUST succeed & auto-confirm
     setRole("traveler");
     const bookingB = createBooking(listing.id, d13, d16, 2);
-    expect(getState().bookings.find((b) => b.id === bookingB)?.status).toBe("pending");
+    expect(getState().bookings.find((b) => b.id === bookingB)?.status).toBe("confirmed");
 
-    // Booking C: d08 -> d10 (check-out on A's check-in day) MUST succeed
+    // Booking C: d08 -> d10 (check-out on A's check-in day) MUST succeed & auto-confirm
     const bookingC = createBooking(listing.id, d08, d10, 2);
-    expect(getState().bookings.find((b) => b.id === bookingC)?.status).toBe("pending");
+    expect(getState().bookings.find((b) => b.id === bookingC)?.status).toBe("confirmed");
 
     // Overlapping d12 -> d14 MUST fail
     expect(() => createBooking(listing.id, futureDate(62), futureDate(64), 2)).toThrow(
@@ -238,7 +238,7 @@ describe("ROVVELA Calendar, Pricing, Booking Workflow & Notifications", () => {
     const hostId = listing.hostId;
     const travelerId = getState().users.find((u) => u.role === "traveler")!.id;
 
-    // 1. Traveler submits pending booking request
+    // 1. Traveler submits booking -> auto-confirmed immediately and both parties notified
     setRole("traveler");
     const req1 = createBooking(listing.id, futureDate(100), futureDate(103), 2);
     await Promise.resolve();
@@ -250,7 +250,7 @@ describe("ROVVELA Calendar, Pricing, Booking Workflow & Notifications", () => {
           n.role === "host" &&
           n.userId === hostId &&
           n.bookingId === req1 &&
-          n.event === "booking_created",
+          n.event === "booking_confirmed",
       ),
     ).toBe(true);
     expect(
@@ -259,30 +259,35 @@ describe("ROVVELA Calendar, Pricing, Booking Workflow & Notifications", () => {
           n.role === "traveler" &&
           n.userId === travelerId &&
           n.bookingId === req1 &&
-          n.event === "booking_created",
+          n.event === "booking_confirmed",
       ),
     ).toBe(true);
 
-    // 2. Host confirms booking -> both parties notified
+    // 2. Host can also confirm explicit legacy pending booking -> both parties notified
+    const reqPending = createBooking(listing.id, futureDate(120), futureDate(122), 2, {
+      initialStatus: "pending",
+    });
     setRole("host");
-    setBookingStatus(req1, "confirmed");
+    setBookingStatus(reqPending, "confirmed");
     await Promise.resolve();
 
     notifs = getState().notifications;
     expect(
       notifs.some(
-        (n) => n.role === "traveler" && n.bookingId === req1 && n.event === "booking_confirmed",
+        (n) => n.role === "traveler" && n.bookingId === reqPending && n.event === "booking_confirmed",
       ),
     ).toBe(true);
     expect(
       notifs.some(
-        (n) => n.role === "host" && n.bookingId === req1 && n.event === "booking_confirmed",
+        (n) => n.role === "host" && n.bookingId === reqPending && n.event === "booking_confirmed",
       ),
     ).toBe(true);
 
-    // 3. Another booking request on free dates -> host rejects -> status = rejected, dates stay free, traveler notified
+    // 3. Another legacy pending request on free dates -> host rejects -> status = rejected, dates stay free, traveler notified
     setRole("traveler");
-    const req2 = createBooking(listing.id, futureDate(110), futureDate(112), 2);
+    const req2 = createBooking(listing.id, futureDate(110), futureDate(112), 2, {
+      initialStatus: "pending",
+    });
     setRole("host");
     rejectBooking(req2, "Об'єкт на технічному обслуговуванні");
     await Promise.resolve();

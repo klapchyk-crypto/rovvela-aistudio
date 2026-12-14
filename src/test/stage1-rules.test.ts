@@ -55,27 +55,26 @@ describe('Stage 1 demo integration',()=>{
   moderate(l.id,decision,'Потрібно перевірити дані');const changed=getState().listings.find(x=>x.id===l.id);expect(changed?.status).toBe(DECISIONS[decision].status);if(!changed)throw new Error('Missing listing');expect(isVisibleToTravelers(changed,[],[])).toBe(false);
  });
  it('hides disabled categories and regions from travel',()=>{const l=getState().listings[0];if(!l)throw new Error('Missing fixture');expect(isVisibleToTravelers({...l,status:'published'},[l.category],[])).toBe(false);expect(isVisibleToTravelers({...l,status:'published'},[],[l.region])).toBe(false)});
- it('creates a pending demo booking and notifies its owner',()=>{const l=getState().listings[0];if(!l)throw new Error('Missing fixture');setState(s=>({...s,bookings:[],listings:s.listings.map(x=>x.id===l.id?{...x,status:'published',blockedDates:[]}:x)}));setRole('traveler');const id=createBooking(l.id,'2027-03-10','2027-03-20',1);expect(getState().bookings.find(b=>b.id===id)?.status).toBe('pending');expect(getState().notices[0]?.hostId).toBe(l.hostId)});
- it('prevents two overlapping requests from both being confirmed',()=>{
+ it('creates an auto-confirmed booking on free dates and notifies its owner',()=>{const l=getState().listings[0];if(!l)throw new Error('Missing fixture');setState(s=>({...s,bookings:[],listings:s.listings.map(x=>x.id===l.id?{...x,status:'published',blockedDates:[]}:x)}));setRole('traveler');const id=createBooking(l.id,'2027-03-10','2027-03-20',1);expect(getState().bookings.find(b=>b.id===id)?.status).toBe('confirmed');expect(getState().notices[0]?.hostId).toBe(l.hostId)});
+ it('prevents two overlapping pending requests from both being confirmed',()=>{
   const l=getState().listings[0];if(!l)throw new Error('Missing fixture');
   setState(s=>({...s,bookings:[],listings:s.listings.map(x=>x.id===l.id?{...x,status:'published',blockedDates:[]}:x)}));
-  setRole('traveler');const first=createBooking(l.id,'2027-03-10','2027-03-20',1);const second=createBooking(l.id,'2027-03-12','2027-03-22',1);
+  setRole('traveler');const first=createBooking(l.id,'2027-03-10','2027-03-20',1,{initialStatus:'pending'});const second=createBooking(l.id,'2027-03-12','2027-03-22',1,{initialStatus:'pending'});
   setRole('host');setBookingStatus(first,'confirmed');expect(()=>setBookingStatus(second,'confirmed')).toThrow();expect(getState().bookings.find(b=>b.id===second)?.status).toBe('pending');
  });
- it('syncs payments when confirming, completing, and cancelling a paid booking',()=>{
+ it('accrues commission only once on completed stays and never on cancelled bookings',()=>{
   const l=getState().listings[0];if(!l)throw new Error('Missing fixture');
-  setState(s=>({...s,bookings:[],payments:[],listings:s.listings.map(x=>x.id===l.id?{...x,status:'published',blockedDates:[]}:x)}));
+  setState(s=>({...s,bookings:[],payments:[],commissionEntries:[],listings:s.listings.map(x=>x.id===l.id?{...x,status:'published',blockedDates:[]}:x)}));
   setRole('traveler');const b1=createBooking(l.id,'2027-04-01','2027-04-04',1);
-  setRole('host');setBookingStatus(b1,'confirmed');
-  expect(getState().payments.find(p=>p.bookingId===b1&&p.type==='payout')?.status).toBe('pending');
-  setBookingStatus(b1,'completed');
-  expect(getState().payments.find(p=>p.bookingId===b1&&p.type==='payout')?.status).toBe('success');
+  expect(getState().bookings.find(b=>b.id===b1)?.status).toBe('confirmed');
+  expect((getState().commissionEntries ?? []).some(c=>c.bookingId===b1)).toBe(false);
+  setRole('host');setBookingStatus(b1,'completed');
+  expect((getState().commissionEntries ?? []).filter(c=>c.bookingId===b1)).toHaveLength(1);
+  expect((getState().commissionEntries ?? []).find(c=>c.bookingId===b1)?.status).toBe('unpaid');
 
   setRole('traveler');const b2=createBooking(l.id,'2027-04-10','2027-04-13',1);
-  setRole('host');setBookingStatus(b2,'confirmed');
-  setRole('traveler');setBookingStatus(b2,'cancelled');
-  expect(getState().payments.some(p=>p.bookingId===b2&&p.type==='refund')).toBe(true);
-  expect(getState().payments.some(p=>p.bookingId===b2&&(p.type==='payout'||p.type==='commission'))).toBe(false);
+  setBookingStatus(b2,'cancelled');
+  expect((getState().commissionEntries ?? []).some(c=>c.bookingId===b2)).toBe(false);
  });
  it('allows reviews only after completed trips and blocks duplicates',()=>{
   const l=getState().listings[0];if(!l)throw new Error('Missing fixture');
@@ -137,40 +136,29 @@ describe('Stage 1 demo integration',()=>{
   expect(published && isVisibleToTravelers(published,[],[])).toBe(true);
   expect(getState().audit[0]?.target).toBe('Лісовий глемпінг Синевир');
 
-  // 5. Traveler favorites and creates pending booking -> host notified
+  // 5-7. Traveler favorites and creates auto-confirmed booking -> dates immediately locked, host notified
   setRole('traveler');
   toggleFavorite(listingId);
   expect(getState().favorites).toContain(listingId);
   const bookingId=createBooking(listingId,'2027-07-10','2027-07-14',2);
-  expect(getState().bookings.find(b=>b.id===bookingId)?.status).toBe('pending');
-  expect(getState().notices.some(n=>n.bookingId===bookingId)).toBe(true);
-
-  // 6-7. Host confirms -> locks dates, creates demo payment/commission/payout, visible in Control
-  setRole('host');
-  setBookingStatus(bookingId,'confirmed');
   expect(getState().bookings.find(b=>b.id===bookingId)?.status).toBe('confirmed');
-  expect(getState().payments.find(p=>p.bookingId===bookingId&&p.type==='payment')?.status).toBe('success');
-  expect(getState().payments.find(p=>p.bookingId===bookingId&&p.type==='commission')?.status).toBe('success');
-  expect(getState().payments.find(p=>p.bookingId===bookingId&&p.type==='payout')?.status).toBe('pending');
-  setRole('traveler');
+  expect(getState().bookings.find(b=>b.id===bookingId)?.hostPaymentStatus).toBe('awaiting_onsite');
+  expect(getState().notices.some(n=>n.bookingId===bookingId)).toBe(true);
   expect(()=>createBooking(listingId,'2027-07-11','2027-07-13',1)).toThrow();
 
-  // 8. Second booking cancel + refund -> refund record created, payout/commission cleared, dates freed
+  // 8. Second booking cancel -> dates freed and no commission accrued
   const b2=createBooking(listingId,'2027-08-01','2027-08-04',1);
-  setRole('host');
-  setBookingStatus(b2,'confirmed');
   setRole('admin');
   refundBooking(b2,'Гість змінив плани');
   refundBooking(b2,'Повторна спроба');
   expect(getState().bookings.find(b=>b.id===b2)?.status).toBe('cancelled');
-  expect(getState().payments.filter(p=>p.bookingId===b2&&p.type==='refund')).toHaveLength(1);
-  expect(getState().payments.some(p=>p.bookingId===b2&&(p.type==='commission'||p.type==='payout'))).toBe(false);
+  expect((getState().commissionEntries ?? []).some(c=>c.bookingId===b2)).toBe(false);
   expect(bookingIssue(published!,getState().bookings,'2027-08-01','2027-08-04',1,'2027-01-01')).toBe('');
 
-  // 9. Host completes first booking -> payout becomes success
+  // 9. Host completes first booking -> single commission entry accrued
   setRole('host');
   setBookingStatus(bookingId,'completed');
-  expect(getState().payments.find(p=>p.bookingId===bookingId&&p.type==='payout')?.status).toBe('success');
+  expect((getState().commissionEntries ?? []).filter(c=>c.bookingId===bookingId)).toHaveLength(1);
 
   // 10-11. Traveler submits review -> Host replies
   setRole('traveler');

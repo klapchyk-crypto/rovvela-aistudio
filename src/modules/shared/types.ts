@@ -75,6 +75,10 @@ export interface ListingForm {
   /** Optional owner-provided reasons for closed dates keyed by ISO YYYY-MM-DD. */
   blockedReasons?: Record<string, string>;
   seasonal: SeasonalPrice[];
+  /** Owner-defined on-site payment methods accepted directly from guests upon check-in. */
+  acceptedPaymentMethods?: DirectPaymentMethod[];
+  /** Optional owner instructions for direct on-site settlement. */
+  paymentInstructions?: string;
 }
 
 export interface Listing extends ListingForm {
@@ -144,15 +148,67 @@ export interface User {
   payoutSettings?: HostPayoutSettings;
   /** Admin-granted flag allowing this user to operate in isolated TEST MODE. */
   isTester?: boolean;
+  /** Individual host commission override % (0..50, applies only to future bookings). */
+  commissionOverridePct?: number | null;
+  /** Admin/automatic restriction on NEW bookings due to prolonged overdue commission debt. */
+  newBookingsRestricted?: boolean;
+  restrictionReason?: string;
+  restrictedAt?: string;
 }
 
 export type BookingStatus =
   | "awaiting_payment"
   | "pending"
   | "confirmed"
+  | "checked_in"
+  | "awaiting_stay_confirmation"
   | "completed"
+  | "needs_review"
+  | "no_show"
+  | "early_checkout"
   | "rejected"
   | "cancelled";
+
+export type DirectPaymentMethod = "cash" | "card_to_owner" | "other_agreed";
+
+export type HostPaymentStatus =
+  | "awaiting_onsite"
+  | "owner_confirmed"
+  | "unconfirmed"
+  | "disputed";
+
+export type HostStayConfirmation =
+  | "pending"
+  | "confirmed"
+  | "no_show"
+  | "early_checkout"
+  | "issue";
+
+export type TravelerStayConfirmation =
+  | "pending"
+  | "confirmed"
+  | "no_show"
+  | "issue";
+
+export type BookingDisputeType =
+  | "payment"
+  | "stay"
+  | "early_checkout"
+  | "no_response"
+  | "cancellation"
+  | "other";
+
+export type CommissionEntryStatus =
+  | "unpaid"
+  | "partial"
+  | "paid"
+  | "overdue"
+  | "waived"
+  | "cancelled"
+  | "accrued"
+  | "partially_paid"
+  | "adjusted"
+  | "disputed";
 export type BookingPaymentStatus =
   | "unpaid"
   | "pending"
@@ -192,6 +248,96 @@ export interface Booking {
   refundReason?: string;
   /** True for TEST MODE bookings — excluded from live finance, payouts, and live calendar locks. */
   isTest?: boolean;
+  /** Direct-to-owner payment method selected/agreed for on-site settlement. */
+  paymentMethod?: DirectPaymentMethod;
+  /** Direct-to-owner payment tracking status (owner's mark — NOT bank proof of funds). */
+  hostPaymentStatus?: HostPaymentStatus;
+  hostPaymentMarkedAt?: string;
+  hostPaymentConfirmedAt?: string;
+  hostPaymentNote?: string;
+  /** Check-in & dual-side actual stay verification tracking. */
+  checkedInAt?: string;
+  hostStayConfirmation?: HostStayConfirmation;
+  hostStayConfirmedAt?: string;
+  hostStayNote?: string;
+  travelerStayConfirmation?: TravelerStayConfirmation;
+  travelerStayConfirmedAt?: string;
+  travelerStayNote?: string;
+  stayConfirmationRequestedAt?: string;
+  stayConfirmationDeadline?: string;
+  stayConfirmationDeadlineAt?: string;
+  stayRemindersSent?: number;
+  /** Dispute & cancellation details. */
+  disputeType?: BookingDisputeType;
+  disputeReason?: string;
+  disputeOpenedBy?: Role;
+  disputeOpenedAt?: string;
+  disputeResolvedBy?: string;
+  disputeResolvedAt?: string;
+  disputeResolution?: string;
+  cancelledBy?: "traveler" | "host" | "admin";
+  actualNights?: number;
+  actualTotal?: number;
+  actualTotalAmount?: number;
+}
+
+export interface CommissionEntry {
+  id: string;
+  bookingId: string;
+  listingId: string;
+  hostId: string;
+  hostUid?: string;
+  bookingTotal: number;
+  commissionPct: number;
+  commissionAmount: number;
+  paidAmount: number;
+  currency: Currency;
+  status: CommissionEntryStatus;
+  accruedAt: string;
+  dueAt: string;
+  paidAt?: string;
+  lastReminderAt?: string;
+  remindersCount?: number;
+  adjustmentReason?: string;
+  adjustedBy?: string;
+  adjustedAt?: string;
+  isTest?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CommissionPayment {
+  id: string;
+  commissionEntryId: string;
+  bookingId: string;
+  hostId: string;
+  hostUid?: string;
+  amount: number;
+  currency: Currency;
+  paymentDate: string;
+  reference: string;
+  note: string;
+  confirmedBy: string;
+  confirmedByUid?: string;
+  recordedBy?: string;
+  recordedByUid?: string;
+  createdAt: string;
+}
+
+export interface CommissionRateChange {
+  id: string;
+  scope: "global" | "category" | "host" | "listing";
+  targetId?: string;
+  targetLabel: string;
+  oldPct?: number | null;
+  previousPct?: number | null;
+  newPct: number | null;
+  reason: string;
+  changedBy: string;
+  changedByUid?: string;
+  changedAt: string;
+  effectiveFrom?: string;
+  createdAt?: string;
 }
 
 export type PaymentType = "payment" | "commission" | "refund" | "payout";
@@ -421,8 +567,16 @@ export interface Settings {
   showDemoListings?: boolean;
   /** Toggle availability of isolated TEST MODE for admins & approved testers. */
   testModeEnabled?: boolean;
-  /** Explicit admin switch for LIVE payment charges (OFF by default). */
+  /** Explicit admin switch for LIVE stay charges (enforced OFF under direct-to-owner model). */
   livePaymentsEnabled?: boolean;
+  /** Days after stay completion until host must transfer ROVVELA commission (default 14). */
+  commissionDueDays?: number;
+  /** Days of overdue commission debt after which NEW bookings for the host may be restricted (default 14). */
+  overdueRestrictionDays?: number;
+  /** Days after check-out to collect dual-side stay confirmation before escalating to admin review (default 5). */
+  stayConfirmationWindowDays?: number;
+  /** Future optional channel for host-to-platform commission payment (kept disabled now, never simulated). */
+  hostCommissionOnlinePayEnabled?: boolean;
   /** Optional legal entity requisites filled by platform administrator (never fabricated). */
   operatorLegalName?: string;
   operatorStatus?: string;
@@ -443,6 +597,9 @@ export interface AppState {
   legalDocs: LegalDocument[];
   legalDocVersions?: LegalDocumentVersion[];
   legalConsents?: UserLegalConsent[];
+  commissionEntries?: CommissionEntry[];
+  commissionPayments?: CommissionPayment[];
+  commissionRateHistory?: CommissionRateChange[];
   reviews: Review[];
   tickets: Ticket[];
   threads: Thread[];

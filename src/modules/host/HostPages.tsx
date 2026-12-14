@@ -19,7 +19,12 @@ import {
   getMonthDates,
   getMultiMonthDates,
 } from "../shared/booking-rules";
-import { STATUS_LABELS } from "../shared/catalog";
+import {
+  BOOKING_LABELS,
+  DIRECT_PAYMENT_METHOD_LABELS,
+  HOST_PAYMENT_STATUS_LABELS,
+  STATUS_LABELS,
+} from "../shared/catalog";
 import {
   addDays,
   fmtDate,
@@ -29,7 +34,7 @@ import {
   shortMoney,
   toISODate,
 } from "../shared/format";
-import { calcHostBalances, priceForDate } from "../shared/pricing";
+import { calcHostCommissionSummary, priceForDate } from "../shared/pricing";
 import {
   cancelBookingWithPolicyRefund,
   createTicket,
@@ -41,19 +46,21 @@ import {
   hostPause,
   isHostOfRecord,
   isOwnerOfListing,
+  markBookingCheckedIn,
   markThreadRead,
+  openBookingDispute,
   rejectBooking,
   replyReview,
   replyUserTicket,
-  requestHostPayout,
-  saveHostPayoutSettings,
   sendThreadMessage,
   setBasePrice,
   setBlockedDatesBatch,
   setBookingStatus,
   setMinNights,
   setSeasonal,
+  submitStayConfirmation,
   toggleBlockedDate,
+  updateHostPaymentStatus,
   updateProfile,
   upsertSeasonalPrice,
   useApp,
@@ -62,7 +69,7 @@ import {
 } from "../shared/store";
 import type {
   Booking,
-  HostPayoutSettings,
+  HostPaymentStatus,
   Listing,
   PayoutRequestStatus,
 } from "../shared/types";
@@ -73,6 +80,7 @@ import { DateGrid, type BookedDayMeta } from "../shared/ui/date-grid";
 import { NotificationsPanel } from "../shared/ui/notifications-panel";
 import {
   BookingStatusPill,
+  CommissionStatusPill,
   Empty,
   Field,
   inputClass,
@@ -90,20 +98,26 @@ const PAYOUT_STATUS_LABELS: Record<PayoutRequestStatus, string> = {
   rejected: "Відхилено",
 };
 
+const STAY_CONFIRM_SHORT: Record<string, string> = {
+  pending: "Очікує",
+  confirmed: "Підтвердив",
+  no_show: "Незаїзд",
+  early_checkout: "Достроковий виїзд",
+  issue: "Проблема",
+};
+
 export function HostOverview() {
   const app = useApp();
   const host = currentUser(app);
   const mine = app.listings.filter((l) => isOwnerOfListing(l, host));
   const bookings = app.bookings.filter((b) => isHostOfRecord(b, host));
-  const myBookingIds = new Set(bookings.map((b) => b.id));
-  const myPayments = app.payments.filter((p) => myBookingIds.has(p.bookingId));
-  const myPayoutRequests = (app.payoutRequests ?? []).filter((r) => isHostOfRecord(r, host));
-  const balances = calcHostBalances(bookings, myPayments, myPayoutRequests);
+  const myCommEntries = (app.commissionEntries ?? []).filter((c) => isHostOfRecord(c, host));
+  const commSummary = calcHostCommissionSummary(bookings, myCommEntries);
   const notices = app.notices.filter((n) => isHostOfRecord(n, host));
 
   const byMonth = new Map<string, { bookings: number; net: number }>();
   for (const b of bookings) {
-    if (b.status === "cancelled" || b.status === "rejected") continue;
+    if (b.status === "cancelled" || b.status === "rejected" || b.status === "no_show") continue;
     const key = b.from.slice(0, 7);
     const cur = byMonth.get(key) ?? { bookings: 0, net: 0 };
     cur.bookings += 1;
@@ -128,7 +142,7 @@ export function HostOverview() {
     <>
       <PageHeader
         title={`Вітаємо, ${host?.name.split(" ")[0] ?? "власнику"} 👋`}
-        description="Ваші об'єкти, гості, оплати та виплати — в одному місці."
+        description="Ваші об'єкти, гості, підтвердження проживань і комісія ROVVELA — в одному місці."
         actions={
           <Button asChild>
             <Link to="/host/add">
@@ -138,6 +152,22 @@ export function HostOverview() {
           </Button>
         }
       />
+      {host?.newBookingsRestricted && (
+        <div
+          role="alert"
+          className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm"
+        >
+          <p className="font-semibold text-destructive">
+            Прийом нових бронювань тимчасово обмежено
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {host.restrictionReason ||
+              "Наявна прострочена заборгованість по комісії ROVVELA."}{" "}
+            Вже підтверджені бронювання залишаються чинними. Перейдіть у розділ «Фінанси та
+            комісія», щоб перевірити деталі заборгованості.
+          </p>
+        </div>
+      )}
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
           label="Мої об'єкти"
@@ -149,14 +179,14 @@ export function HostOverview() {
           label="Бронювання"
           value={bookings.length}
           icon={<CalendarCheck />}
-          hint={`${bookings.filter((b) => b.status === "pending").length} очікують підтвердження`}
+          hint={`${bookings.filter((b) => b.status === "awaiting_stay_confirmation").length} очікують підтвердження проживання`}
         />
         <StatCard
-          label="Доступно до виплати"
-          value={shortMoney(balances.availableBalance)}
+          label="Борг по комісії ROVVELA"
+          value={shortMoney(commSummary.currentDebt)}
           tone="dark"
           icon={<Wallet />}
-          hint={`В очікуванні: ${shortMoney(balances.pendingBalance)}`}
+          hint={`Нараховано: ${shortMoney(commSummary.totalAccrued)} · Прострочено: ${shortMoney(commSummary.overdueDebt)}`}
         />
         <StatCard
           label="Перегляди об'єктів"
@@ -166,7 +196,7 @@ export function HostOverview() {
         />
       </div>
       <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
-        <Panel title="Динаміка чистого доходу за бронюваннями">
+        <Panel title="Динаміка доходу за бронюваннями">
           <TrendChart data={overviewChartData} bars={overviewChartData.length <= 4} />
         </Panel>
         <Panel title="Потребують уваги">
@@ -201,10 +231,15 @@ export function HostOverview() {
         <NotificationsPanel role="host" title="Останні сповіщення власника" maxItems={5} />
       </div>
       <div className="mt-5">
-        <PageHeader title="Найближчі заїзди" />
+        <PageHeader title="Найближчі заїзди та активні проживання" />
         <BookingsTable
           rows={bookings
-            .filter((b) => b.status === "confirmed")
+            .filter(
+              (b) =>
+                b.status === "confirmed" ||
+                b.status === "checked_in" ||
+                b.status === "awaiting_stay_confirmation",
+            )
             .sort((a, b) => a.from.localeCompare(b.from))
             .slice(0, 5)}
         />
@@ -403,13 +438,7 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
             key: "status",
             label: "Статус",
             get: (b) => b.status,
-            options: [
-              { value: "pending", label: "Очікує підтвердження" },
-              { value: "confirmed", label: "Підтверджено" },
-              { value: "rejected", label: "Відхилено" },
-              { value: "completed", label: "Завершено" },
-              { value: "cancelled", label: "Скасовано" },
-            ],
+            options: Object.entries(BOOKING_LABELS).map(([value, label]) => ({ value, label })),
           },
         ]}
         columns={[
@@ -423,6 +452,11 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
                 <p className="text-xs text-muted-foreground">
                   {app.listings.find((l) => l.id === b.listingId)?.title}
                 </p>
+                {b.disputeReason && (
+                  <p className="mt-0.5 text-[11px] text-destructive">
+                    Спір / перевірка: {b.disputeReason}
+                  </p>
+                )}
                 {(b.rejectionReason || b.refundReason) && (
                   <p className="mt-0.5 text-[11px] text-muted-foreground">
                     Причина: {b.rejectionReason ?? b.refundReason}
@@ -465,139 +499,262 @@ export function BookingsTable({ rows }: { rows: Booking[] }) {
           },
           {
             key: "total",
-            header: "Сума / Статус оплати",
+            header: "Оплата власнику",
             sort: (b) => b.total,
-            cell: (b) => (
-              <div>
-                <p className="font-medium tabular">{money(b.total, b.currency)}</p>
-                {b.paymentStatus &&
-                  (b.paymentStatus !== "unpaid" || b.status === "awaiting_payment") && (
-                    <p className="text-[11px] text-muted-foreground">
-                      {b.paymentStatus === "paid"
-                        ? b.paymentMode === "test"
-                          ? "Оплачено (Тест)"
-                          : "Оплачено"
-                        : b.paymentStatus === "refunded"
-                          ? "Повернено"
-                          : b.paymentStatus === "failed"
-                            ? "Помилка оплати"
-                            : "Очікує оплату"}
+            cell: (b) => {
+              const method = b.paymentMethod ?? "cash";
+              const payStatus = b.hostPaymentStatus ?? "awaiting_onsite";
+              return (
+                <div>
+                  <p className="font-medium tabular">{money(b.total, b.currency)}</p>
+                  <p className="text-[11px] text-muted-foreground">
+                    {DIRECT_PAYMENT_METHOD_LABELS[method]} ·{" "}
+                    {HOST_PAYMENT_STATUS_LABELS[payStatus]}
+                  </p>
+                  {payStatus === "owner_confirmed" && (
+                    <p className="text-[10px] text-muted-foreground">
+                      Відмітка власника, не банківське підтвердження
                     </p>
                   )}
+                </div>
+              );
+            },
+          },
+          {
+            key: "status",
+            header: "Статус / Проживання",
+            cell: (b) => (
+              <div>
+                <BookingStatusPill status={b.status} />
+                {(b.hostStayConfirmation || b.travelerStayConfirmation) && (
+                  <p className="mt-1 text-[11px] text-muted-foreground">
+                    Власник: {STAY_CONFIRM_SHORT[b.hostStayConfirmation ?? "pending"] ?? "—"} ·
+                    Гість: {STAY_CONFIRM_SHORT[b.travelerStayConfirmation ?? "pending"] ?? "—"}
+                  </p>
+                )}
               </div>
             ),
           },
-          { key: "status", header: "Статус", cell: (b) => <BookingStatusPill status={b.status} /> },
           {
             key: "actions",
-            header: "",
-            cell: (b) =>
-              b.status === "pending" ? (
-                <div className="flex flex-wrap gap-1">
-                  <Button
-                    size="sm"
-                    onClick={() =>
-                      setAction({
-                        title: "Підтвердити бронювання?",
-                        description: `${b.id} (${fmtDate(b.from, false)} – ${fmtDate(b.to, false)}) — дати буде закріплено в календарі, а мандрівник отримає сповіщення.`,
-                        confirmLabel: "Підтвердити",
-                        onConfirm: () => {
-                          try {
-                            setBookingStatus(b.id, "confirmed");
-                            toast.success("Бронювання підтверджено");
-                          } catch (err) {
-                            toast.error(
-                              err instanceof Error
-                                ? err.message
-                                : "Не вдалося підтвердити бронювання",
-                            );
-                          }
-                        },
-                      })
-                    }
-                  >
-                    Підтвердити
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() =>
-                      setAction({
-                        title: "Відхилити заявку на бронювання?",
-                        description: `${b.id} (${fmtDate(b.from, false)} – ${fmtDate(b.to, false)}) — дати залишаться вільними, а мандрівник отримає сповіщення.`,
-                        confirmLabel: "Відхилити",
-                        destructive: true,
-                        onConfirm: () => {
-                          const isPaid =
-                            b.paymentStatus === "paid" || b.paymentStatus === "partial_refund";
-                          if (isPaid) {
-                            void cancelBookingWithPolicyRefund(b.id, "host", "Відхилено власником")
-                              .then(() => toast.success("Бронювання відхилено та кошти повернено"))
-                              .catch((err) =>
+            header: "Дії",
+            cell: (b) => {
+              const canEditDirectPay =
+                b.status === "confirmed" ||
+                b.status === "checked_in" ||
+                b.status === "awaiting_stay_confirmation" ||
+                b.status === "completed";
+              const canHostConfirmStay =
+                (b.status === "checked_in" || b.status === "awaiting_stay_confirmation") &&
+                (!b.hostStayConfirmation || b.hostStayConfirmation === "pending");
+
+              return (
+                <div className="flex flex-wrap items-center gap-1">
+                  {b.status === "pending" && (
+                    <>
+                      <Button
+                        size="sm"
+                        onClick={() =>
+                          setAction({
+                            title: "Підтвердити бронювання?",
+                            description: `${b.id} (${fmtDate(b.from, false)} – ${fmtDate(b.to, false)}) — дати буде закріплено в календарі.`,
+                            confirmLabel: "Підтвердити",
+                            onConfirm: () => {
+                              try {
+                                setBookingStatus(b.id, "confirmed");
+                                toast.success("Бронювання підтверджено");
+                              } catch (err) {
+                                toast.error(
+                                  err instanceof Error
+                                    ? err.message
+                                    : "Не вдалося підтвердити бронювання",
+                                );
+                              }
+                            },
+                          })
+                        }
+                      >
+                        Підтвердити
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() =>
+                          setAction({
+                            title: "Відхилити заявку на бронювання?",
+                            description: `${b.id} — дати залишаться вільними.`,
+                            confirmLabel: "Відхилити",
+                            destructive: true,
+                            onConfirm: () => {
+                              try {
+                                rejectBooking(b.id, "Відхилено власником");
+                                toast.success("Заявку відхилено");
+                              } catch (err) {
                                 toast.error(
                                   err instanceof Error ? err.message : "Помилка відхилення",
+                                );
+                              }
+                            },
+                          })
+                        }
+                      >
+                        Відхилити
+                      </Button>
+                    </>
+                  )}
+                  {b.status === "confirmed" && (
+                    <Button
+                      size="sm"
+                      onClick={() => {
+                        try {
+                          markBookingCheckedIn(b.id);
+                          toast.success("Заїзд гостя зафіксовано");
+                        } catch (err) {
+                          toast.error(
+                            err instanceof Error ? err.message : "Не вдалося позначити заїзд",
+                          );
+                        }
+                      }}
+                    >
+                      Гість заселився
+                    </Button>
+                  )}
+                  {canHostConfirmStay && (
+                    <>
+                      <Button
+                        size="sm"
+                        onClick={() => {
+                          try {
+                            submitStayConfirmation(b.id, "host", "confirmed");
+                            toast.success("Ви підтвердили фактичне проживання");
+                          } catch (err) {
+                            toast.error(
+                              err instanceof Error ? err.message : "Не вдалося підтвердити",
+                            );
+                          }
+                        }}
+                      >
+                        Підтвердити проживання
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setAction({
+                            title: "Достроковий виїзд гостя?",
+                            description: `Бронювання ${b.id} буде передано на перевірку адміністратору для уточнення суми й комісії.`,
+                            confirmLabel: "Зафіксувати",
+                            reasonLabel: "Коментар (фактичні дати виїзду)",
+                            onConfirm: (reason) => {
+                              submitStayConfirmation(b.id, "host", "early_checkout", { note: reason });
+                              toast.success("Зафіксовано достроковий виїзд — очікує перевірки");
+                            },
+                          })
+                        }
+                      >
+                        Достроковий виїзд
+                      </Button>
+                    </>
+                  )}
+                  {(b.status === "confirmed" ||
+                    b.status === "checked_in" ||
+                    b.status === "awaiting_stay_confirmation") && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() =>
+                        setAction({
+                          title: "Позначити незаїзд гостя?",
+                          description: `${b.id} — якщо заїзд не відбувся, дати звільняються, а звичайна комісія за проживання не нараховується.`,
+                          confirmLabel: "Позначити незаїзд",
+                          reasonLabel: "Коментар щодо незаїзду",
+                          onConfirm: (reason) => {
+                            submitStayConfirmation(b.id, "host", "no_show", { note: reason });
+                            toast.success("Зафіксовано незаїзд");
+                          },
+                        })
+                      }
+                    >
+                      Незаїзд
+                    </Button>
+                  )}
+                  {canEditDirectPay && (
+                    <select
+                      aria-label={`Статус оплати ${b.id}`}
+                      value={b.hostPaymentStatus ?? "awaiting_onsite"}
+                      className={`${selectClass} h-8 max-w-44 text-xs`}
+                      onChange={(e) => {
+                        const next = e.target.value as HostPaymentStatus;
+                        try {
+                          updateHostPaymentStatus(b.id, next);
+                          toast.success(
+                            next === "owner_confirmed"
+                              ? "Оплату позначено власником (це відмітка власника, не банківське підтвердження)"
+                              : `Статус оплати оновлено: ${HOST_PAYMENT_STATUS_LABELS[next]}`,
+                          );
+                        } catch (err) {
+                          toast.error(
+                            err instanceof Error ? err.message : "Не вдалося оновити статус оплати",
+                          );
+                        }
+                      }}
+                    >
+                      {Object.entries(HOST_PAYMENT_STATUS_LABELS).map(([k, lbl]) => (
+                        <option key={k} value={k}>
+                          {lbl}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {(b.status === "checked_in" || b.status === "awaiting_stay_confirmation") && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onClick={() =>
+                        setAction({
+                          title: "Відкрити спір щодо бронювання?",
+                          description: `Бронювання ${b.id} буде передано на перевірку адміністратору ROVVELA.`,
+                          confirmLabel: "Відкрити спір",
+                          reasonLabel: "Опишіть причину спору",
+                          onConfirm: (reason) => {
+                            openBookingDispute(b.id, "payment", reason);
+                            toast.success("Спір відкрито");
+                          },
+                        })
+                      }
+                    >
+                      Спір
+                    </Button>
+                  )}
+                  {b.status === "confirmed" && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="text-destructive hover:text-destructive"
+                      onClick={() =>
+                        setAction({
+                          title: "Скасувати підтверджене бронювання?",
+                          description: `${b.id} — дати буде звільнено, мандрівник отримає сповіщення, комісія не нараховується.`,
+                          confirmLabel: "Скасувати",
+                          destructive: true,
+                          onConfirm: () => {
+                            void cancelBookingWithPolicyRefund(b.id, "host", "Скасовано власником")
+                              .then(() => toast.success("Бронювання скасовано, дати звільнено"))
+                              .catch((err) =>
+                                toast.error(
+                                  err instanceof Error ? err.message : "Помилка скасування",
                                 ),
                               );
-                          } else {
-                            try {
-                              rejectBooking(b.id, "Відхилено власником");
-                              toast.success("Заявку відхилено");
-                            } catch (err) {
-                              toast.error(
-                                err instanceof Error ? err.message : "Помилка відхилення",
-                              );
-                            }
-                          }
-                        },
-                      })
-                    }
-                  >
-                    Відхилити
-                  </Button>
+                          },
+                        })
+                      }
+                    >
+                      Скасувати
+                    </Button>
+                  )}
                 </div>
-              ) : b.status === "confirmed" ? (
-                <div className="flex flex-wrap gap-1">
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() =>
-                      setAction({
-                        title: "Завершити проживання?",
-                        description: `${b.id} — статус зміниться на «Завершено», чиста сума перейде у доступний баланс до виплати.`,
-                        confirmLabel: "Завершити",
-                        onConfirm: () => {
-                          setBookingStatus(b.id, "completed");
-                          toast.success("Бронювання завершено");
-                        },
-                      })
-                    }
-                  >
-                    Завершити
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    className="text-destructive hover:text-destructive"
-                    onClick={() =>
-                      setAction({
-                        title: "Скасувати підтверджене бронювання?",
-                        description: `${b.id} — дати буде звільнено, а мандрівник отримає сповіщення про скасування.`,
-                        confirmLabel: "Скасувати",
-                        destructive: true,
-                        onConfirm: () => {
-                          void cancelBookingWithPolicyRefund(b.id, "host", "Скасовано власником")
-                            .then(() => toast.success("Бронювання скасовано, дати звільнено"))
-                            .catch((err) =>
-                              toast.error(err instanceof Error ? err.message : "Помилка скасування"),
-                            );
-                        },
-                      })
-                    }
-                  >
-                    Скасувати
-                  </Button>
-                </div>
-              ) : null,
+              );
+            },
           },
         ]}
       />
@@ -611,7 +768,10 @@ export function HostBookings() {
   const host = currentUser(app);
   return (
     <>
-      <PageHeader title="Бронювання" description="Заявки гостей, підтвердження, відхилення та скасування." />
+      <PageHeader
+        title="Бронювання"
+        description="Підтверджені бронювання, відмітки заїзду, статуси прямої оплати власнику та підтвердження проживання."
+      />
       <NotificationsPanel
         role="host"
         title="Сповіщення про бронювання"
@@ -712,7 +872,10 @@ export function HostCalendar() {
     if (!id) return { occupied: [], bookedInfo: info };
 
     const confirmedLive = app.bookings.filter(
-      (b) => b.listingId === id && b.status === "confirmed" && !b.isTest,
+      (b) =>
+        b.listingId === id &&
+        (b.status === "confirmed" || b.status === "checked_in") &&
+        !b.isTest,
     );
     for (const b of confirmedLive) {
       const guest = app.users.find(
@@ -733,7 +896,7 @@ export function HostCalendar() {
 
     // Also include any external availability locks from other travelers' confirmed bookings
     for (const lk of getLockedBookingsForAvailability(id, app.bookings)) {
-      if (lk.listingId !== id || lk.status !== "confirmed") continue;
+      if (lk.listingId !== id || (lk.status !== "confirmed" && lk.status !== "checked_in")) continue;
       const nights = Math.max(1, Math.round((Date.parse(lk.to) - Date.parse(lk.from)) / 86_400_000));
       for (let i = 0; i < nights; i += 1) {
         const iso = addDays(lk.from, i);
@@ -1323,66 +1486,19 @@ export function HostIncome() {
   const app = useApp();
   const host = currentUser(app);
   const allHostBookings = app.bookings.filter((b) => isHostOfRecord(b, host));
-  const bs = allHostBookings.filter(
-    (b) =>
-      b.status !== "cancelled" &&
-      b.status !== "rejected" &&
-      b.status !== "pending" &&
-      b.status !== "awaiting_payment",
-  );
-  const cancelledOrRefunded = allHostBookings.filter(
-    (b) =>
-      b.status === "cancelled" ||
-      b.paymentStatus === "refunded" ||
-      b.paymentStatus === "partial_refund",
-  );
-  const myBookingIds = new Set(allHostBookings.map((b) => b.id));
-  const myPayments = app.payments.filter((p) => myBookingIds.has(p.bookingId));
+  const myCommEntries = (app.commissionEntries ?? []).filter((c) => isHostOfRecord(c, host));
+  const myCommPayments = (app.commissionPayments ?? []).filter((p) => isHostOfRecord(p, host));
   const myPayoutRequests = (app.payoutRequests ?? []).filter((r) => isHostOfRecord(r, host));
-  const balances = calcHostBalances(allHostBookings, myPayments, myPayoutRequests);
+  const summary = calcHostCommissionSummary(allHostBookings, myCommEntries);
+  const hostRate = host?.commissionOverridePct ?? app.settings.commissionPct;
 
-  const savedRequisites = host?.payoutSettings;
-
-  const [payoutMethod, setPayoutMethod] = useState<"iban" | "card">(
-    savedRequisites?.method ?? "iban",
-  );
-  const [destination, setDestination] = useState(savedRequisites?.destination ?? "");
-  const [okpo, setOkpo] = useState(savedRequisites?.okpo ?? "");
-  const [recipientName, setRecipientName] = useState(
-    savedRequisites?.recipientName ?? host?.name ?? "",
-  );
-  const [amount, setAmount] = useState("");
-  const [note, setNote] = useState("");
-
-  const [reqMethod, setReqMethod] = useState<"iban" | "card">(savedRequisites?.method ?? "iban");
-  const [reqDestination, setReqDestination] = useState(savedRequisites?.destination ?? "");
-  const [reqOkpo, setReqOkpo] = useState(savedRequisites?.okpo ?? "");
-  const [reqRecipientName, setReqRecipientName] = useState(
-    savedRequisites?.recipientName ?? host?.name ?? "",
-  );
-  const [reqSchedule, setReqSchedule] = useState<
-    NonNullable<HostPayoutSettings["payoutSchedule"]>
-  >(savedRequisites?.payoutSchedule ?? "manual");
-
-  useEffect(() => {
-    if (!savedRequisites) return;
-    setPayoutMethod(savedRequisites.method);
-    setDestination(savedRequisites.destination);
-    setOkpo(savedRequisites.okpo ?? "");
-    setRecipientName(savedRequisites.recipientName);
-    setReqMethod(savedRequisites.method);
-    setReqDestination(savedRequisites.destination);
-    setReqOkpo(savedRequisites.okpo ?? "");
-    setReqRecipientName(savedRequisites.recipientName);
-    setReqSchedule(savedRequisites.payoutSchedule ?? "manual");
-  }, [savedRequisites]);
-
-  const byMonth = new Map<string, { net: number; gross: number }>();
-  for (const b of bs) {
+  const byMonth = new Map<string, { gross: number; commission: number }>();
+  for (const b of allHostBookings) {
+    if (b.status === "cancelled" || b.status === "rejected" || b.status === "no_show") continue;
     const key = b.from.slice(0, 7);
-    const cur = byMonth.get(key) ?? { net: 0, gross: 0 };
-    cur.net += Math.max(0, b.total - b.commission);
+    const cur = byMonth.get(key) ?? { gross: 0, commission: 0 };
     cur.gross += b.total;
+    if (b.status === "completed") cur.commission += b.commission;
     byMonth.set(key, cur);
   }
   const monthKeys = Array.from(byMonth.keys()).sort();
@@ -1392,241 +1508,227 @@ export function HostIncome() {
           const [y, m] = ym.split("-");
           const label = `${(MONTHS_FULL[Number(m) - 1] ?? ym).slice(0, 3)} ${(y ?? "").slice(2)}`;
           const item = byMonth.get(ym)!;
-          return { name: label, value: item.net, second: item.gross };
+          return { name: label, value: item.gross, second: item.commission };
         })
       : [{ name: "Немає даних", value: 0, second: 0 }];
+
+  const counts = {
+    confirmed: allHostBookings.filter((b) => b.status === "confirmed").length,
+    checkedIn: allHostBookings.filter((b) => b.status === "checked_in").length,
+    awaiting: allHostBookings.filter((b) => b.status === "awaiting_stay_confirmation").length,
+    completed: summary.completedCount,
+    disputed: summary.disputedCount,
+    cancelledOrNoShow: allHostBookings.filter(
+      (b) => b.status === "cancelled" || b.status === "no_show" || b.status === "rejected",
+    ).length,
+  };
 
   return (
     <>
       <PageHeader
-        title="Мої фінанси"
-        description={`Базова комісія ROVVELA: ${app.settings.commissionPct}%. Виплати підтверджуються в ROVVELA CONTROL із фіксацією номера переказу або через WayForPay P2P.`}
+        title="Фінанси та комісія"
+        description={`Ставка комісії для вас: ${hostRate}% (строк сплати — ${app.settings.commissionDueDays ?? 14} дн. після завершення проживання). Проживання оплачується гостем безпосередньо вам при заселенні.`}
       />
+
+      {host?.newBookingsRestricted && (
+        <div
+          role="alert"
+          className="mb-5 rounded-xl border border-destructive/40 bg-destructive/10 p-4 text-sm"
+        >
+          <p className="font-semibold text-destructive">
+            Обмеження нових бронювань через прострочену комісію
+          </p>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {host.restrictionReason ||
+              "Наявна прострочена заборгованість по комісії ROVVELA."}{" "}
+            Вже підтверджені бронювання залишаються активними та не скасовуються. Після фактичної
+            сплати боргу та підтвердження надходження адміністратором ROVVELA прийом нових
+            бронювань буде відновлено.
+          </p>
+        </div>
+      )}
+
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard
-          label="Доступно до виплати"
-          value={shortMoney(balances.availableBalance)}
+          label="Поточний борг по комісії"
+          value={shortMoney(summary.currentDebt)}
           tone="dark"
-          hint="Завершені бронювання мінус запити"
+          hint={`Прострочено: ${shortMoney(summary.overdueDebt)}`}
         />
         <StatCard
-          label="В очікуванні"
-          value={shortMoney(balances.pendingBalance)}
-          hint={`Чистий дохід загалом: ${shortMoney(balances.hostNetEarned)}`}
+          label="Нарахована комісія"
+          value={shortMoney(summary.totalAccrued)}
+          hint="Лише за фактично завершені проживання"
         />
         <StatCard
-          label="Виплачено"
-          value={shortMoney(balances.paidOutTotal)}
-          hint={`У запитах: ${shortMoney(balances.requestedPayouts)}`}
+          label="Сплачена комісія"
+          value={shortMoney(summary.totalPaid)}
+          hint={`Підтверджених переказів: ${myCommPayments.length}`}
         />
         <StatCard
-          label="Комісія ROVVELA"
-          value={shortMoney(balances.platformCommission)}
-          hint={`Оборот: ${shortMoney(balances.grossTurnover)} · Повернення: ${shortMoney(balances.refundedTotal)}`}
+          label="Найближчий строк сплати"
+          value={summary.nextDueAt ? fmtDate(summary.nextDueAt) : "Немає"}
+          hint={`Завершено: ${counts.completed} · Потребують перевірки: ${counts.disputed}`}
         />
       </div>
 
-      <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
-        <Panel title="Створити запит на виплату">
-          <form
-            className="grid gap-3 sm:grid-cols-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              try {
-                const reqId = requestHostPayout({
-                  amount: Number(amount),
-                  method: payoutMethod,
-                  destination,
-                  ...(okpo.trim() ? { okpo: okpo.trim() } : {}),
-                  recipientName,
-                  note,
-                });
-                setAmount("");
-                setNote("");
-                toast.success(`Запит на виплату ${reqId} надіслано в ROVVELA CONTROL`);
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Не вдалося створити запит");
-              }
-            }}
-          >
-            <Field label="Спосіб виплати">
-              <select
-                className={inputClass}
-                value={payoutMethod}
-                onChange={(e) => setPayoutMethod(e.target.value as "iban" | "card")}
+      <div className="mt-5 grid gap-5 xl:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+        <Panel title="Порядок розрахунків комісії ROVVELA">
+          <div className="space-y-2.5 text-sm text-muted-foreground">
+            <p>
+              <strong className="text-foreground">Пряма оплата проживання:</strong> мандрівники
+              оплачують проживання безпосередньо вам при заселенні (готівка, картка власника або
+              інший погоджений спосіб). ROVVELA не приймає оплату за проживання.
+            </p>
+            <p>
+              <strong className="text-foreground">Коли нараховується комісія:</strong> лише один раз
+              після фактично завершеного та підтвердженого проживання. За скасовані бронювання або
+              незаїзд звичайна комісія не нараховується.
+            </p>
+            <p>
+              <strong className="text-foreground">Оплата комісії:</strong> здійснюється за
+              реквізитами ROVVELA протягом {app.settings.commissionDueDays ?? 14} днів після
+              нарахування. Статус «Сплачено» встановлюється лише після фактичного підтвердження
+              отримання коштів адміністратором ROVVELA.
+            </p>
+            <p className="rounded-lg border bg-muted/40 p-3 text-xs">
+              Онлайн-оплата комісії власника наразі не активована (канал готується до окремого
+              запуску). Деталі — у{" "}
+              <Link
+                to="/legal/$slug"
+                params={{ slug: "host-terms" }}
+                className="font-medium text-foreground underline"
               >
-                <option value="iban">Рахунок IBAN (ФОП / банк України)</option>
-                <option value="card">Банківська картка (UAH)</option>
-              </select>
-            </Field>
-            <Field label={`Сума (${app.settings.defaultCurrency})`}>
-              <input
-                type="number"
-                min={1}
-                max={Math.max(1, balances.availableBalance)}
-                required
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder={`До ${balances.availableBalance}`}
-                className={inputClass}
-              />
-            </Field>
-            <Field label={payoutMethod === "iban" ? "IBAN отримувача" : "Номер картки"}>
-              <input
-                required
-                value={destination}
-                onChange={(e) => setDestination(e.target.value)}
-                placeholder={
-                  payoutMethod === "iban" ? "UA213223130000026007233566001" : "4149 4999 0000 1234"
-                }
-                className={inputClass}
-              />
-            </Field>
-            <Field label="ПІБ або ФОП отримувача">
-              <input
-                required
-                value={recipientName}
-                onChange={(e) => setRecipientName(e.target.value)}
-                placeholder="ФОП Коваль Олена Іванівна"
-                className={inputClass}
-              />
-            </Field>
-            {payoutMethod === "iban" && (
-              <Field label="ЄДРПОУ / РНОКПП (необов'язково)">
-                <input
-                  value={okpo}
-                  onChange={(e) => setOkpo(e.target.value)}
-                  placeholder="8 або 10 цифр (для WayForPay P2P)"
-                  className={inputClass}
-                />
-              </Field>
-            )}
-            <div className={payoutMethod === "iban" ? "" : "sm:col-span-2"}>
-              <Field label="Коментар (необов'язково)">
-                <input
-                  value={note}
-                  onChange={(e) => setNote(e.target.value)}
-                  placeholder="Призначення платежу або деталі рахунку"
-                  className={inputClass}
-                />
-              </Field>
-            </div>
-            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
-              <p className="text-xs text-muted-foreground">
-                Запит отримує статус «Запит створено». Виплата позначається виконаною лише після
-                реального переказу та фіксації номера квитанції.
-              </p>
-              <Button type="submit" disabled={balances.availableBalance <= 0}>
-                Подати запит на виплату
-              </Button>
-            </div>
-          </form>
+                Умовах співпраці власника з ROVVELA
+              </Link>
+              .
+            </p>
+          </div>
         </Panel>
 
-        <Panel title="Реквізити для виплат">
-          <form
-            className="grid gap-3 sm:grid-cols-2"
-            onSubmit={(e) => {
-              e.preventDefault();
-              try {
-                saveHostPayoutSettings({
-                  method: reqMethod,
-                  destination: reqDestination,
-                  ...(reqOkpo.trim() ? { okpo: reqOkpo.trim() } : {}),
-                  recipientName: reqRecipientName,
-                  payoutSchedule: reqSchedule,
-                });
-                toast.success("Реквізити для виплат збережено");
-              } catch (err) {
-                toast.error(err instanceof Error ? err.message : "Не вдалося зберегти реквізити");
-              }
-            }}
-          >
-            <Field label="Основний спосіб">
-              <select
-                className={inputClass}
-                value={reqMethod}
-                onChange={(e) => setReqMethod(e.target.value as "iban" | "card")}
-              >
-                <option value="iban">Рахунок IBAN</option>
-                <option value="card">Банківська картка</option>
-              </select>
-            </Field>
-            <Field label="Графік виплат">
-              <select
-                className={inputClass}
-                value={reqSchedule}
-                onChange={(e) =>
-                  setReqSchedule(
-                    e.target.value as NonNullable<HostPayoutSettings["payoutSchedule"]>,
-                  )
-                }
-              >
-                <option value="manual">За запитом (вручну)</option>
-                <option value="after_checkout">Після виїзду гостя</option>
-                <option value="weekly">Щотижня</option>
-              </select>
-            </Field>
-            <Field label={reqMethod === "iban" ? "IBAN" : "Номер картки"}>
-              <input
-                required
-                value={reqDestination}
-                onChange={(e) => setReqDestination(e.target.value)}
-                placeholder={
-                  reqMethod === "iban" ? "UA213223130000026007233566001" : "4149 4999 0000 1234"
-                }
-                className={inputClass}
-              />
-            </Field>
-            <Field label="ПІБ / ФОП отримувача">
-              <input
-                required
-                value={reqRecipientName}
-                onChange={(e) => setReqRecipientName(e.target.value)}
-                placeholder="ФОП Коваль Олена Іванівна"
-                className={inputClass}
-              />
-            </Field>
-            {reqMethod === "iban" && (
-              <div className="sm:col-span-2">
-                <Field label="ЄДРПОУ / РНОКПП (ІПН)">
-                  <input
-                    value={reqOkpo}
-                    onChange={(e) => setReqOkpo(e.target.value)}
-                    placeholder="8 або 10 цифр"
-                    className={inputClass}
-                  />
-                </Field>
-              </div>
-            )}
-            <div className="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
-              <p className="text-xs text-muted-foreground">
-                {savedRequisites?.updatedAt
-                  ? `Оновлено: ${fmtDateTime(savedRequisites.updatedAt)}`
-                  : "Збережіть реквізити, щоб автоматично підставляти їх у запити на виплату."}
-              </p>
-              <Button type="submit" variant="outline">
-                Зберегти реквізити
-              </Button>
+        <Panel title="Зведення за статусами бронювань">
+          <dl className="grid grid-cols-2 gap-3 text-sm">
+            <div className="rounded-lg border p-3">
+              <dt className="text-xs text-muted-foreground">Підтверджені (очікують заїзду)</dt>
+              <dd className="mt-1 font-display text-lg font-semibold tabular">{counts.confirmed}</dd>
             </div>
-          </form>
+            <div className="rounded-lg border p-3">
+              <dt className="text-xs text-muted-foreground">Заселилися</dt>
+              <dd className="mt-1 font-display text-lg font-semibold tabular">{counts.checkedIn}</dd>
+            </div>
+            <div className="rounded-lg border p-3">
+              <dt className="text-xs text-muted-foreground">Очікують підтвердження проживання</dt>
+              <dd className="mt-1 font-display text-lg font-semibold tabular">{counts.awaiting}</dd>
+            </div>
+            <div className="rounded-lg border p-3">
+              <dt className="text-xs text-muted-foreground">Завершені проживання</dt>
+              <dd className="mt-1 font-display text-lg font-semibold tabular">{counts.completed}</dd>
+            </div>
+            <div className="rounded-lg border p-3">
+              <dt className="text-xs text-muted-foreground">Потребують перевірки / спори</dt>
+              <dd className="mt-1 font-display text-lg font-semibold tabular">{counts.disputed}</dd>
+            </div>
+            <div className="rounded-lg border p-3">
+              <dt className="text-xs text-muted-foreground">Скасовані / Незаїзд (0% комісії)</dt>
+              <dd className="mt-1 font-display text-lg font-semibold tabular">
+                {counts.cancelledOrNoShow}
+              </dd>
+            </div>
+          </dl>
         </Panel>
       </div>
 
       <div className="mt-5">
-        <Panel title="Динаміка доходу за бронюваннями">
-          <TrendChart data={chartData} bars={chartData.length <= 4} />
+        <Panel title={`Нарахування комісії ROVVELA (${myCommEntries.length})`}>
+          {myCommEntries.length === 0 ? (
+            <p className="text-sm text-muted-foreground">
+              Нарахувань комісії ще немає. Комісія з&apos;являється автоматично після взаємного
+              підтвердження фактично завершеного проживання.
+            </p>
+          ) : (
+            <div className="divide-y">
+              {myCommEntries.map((c) => {
+                const listing = app.listings.find((l) => l.id === c.listingId);
+                const balanceDue = Math.max(0, c.commissionAmount - c.paidAmount);
+                return (
+                  <div
+                    key={c.id}
+                    className="flex flex-wrap items-center justify-between gap-3 py-3 text-sm"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-medium">
+                        <span className="font-mono text-xs">{c.bookingId}</span> ·{" "}
+                        {listing?.title ?? c.listingId}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Проживання: {money(c.bookingTotal, c.currency)} · Ставка:{" "}
+                        {c.commissionPct}% · Нараховано: {money(c.commissionAmount, c.currency)} ·
+                        Сплачено: {money(c.paidAmount, c.currency)}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        Строк сплати: {fmtDate(c.dueAt)}
+                        {c.adjustmentReason ? ` · Коригування: ${c.adjustmentReason}` : ""}
+                      </p>
+                    </div>
+                    <div className="flex flex-col items-end gap-1">
+                      <CommissionStatusPill status={c.status} />
+                      <span className="text-xs font-semibold tabular">
+                        Залишок: {money(balanceDue, c.currency)}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </Panel>
       </div>
 
       <div className="mt-5 grid gap-5 xl:grid-cols-2">
-        <Panel title="Історія запитів на виплату">
-          {myPayoutRequests.length === 0 ? (
+        <Panel title={`Історія розрахунків по комісії (${myCommPayments.length})`}>
+          {myCommPayments.length === 0 ? (
             <p className="text-sm text-muted-foreground">
-              Запитів на виплату ще немає. Коли бронювання перейде у статус «Завершено», сума
-              з'явиться у доступному балансі.
+              Підтверджених оплат комісії ще немає. Після надходження переказу адміністратор
+              ROVVELA зафіксує дату, суму та номер квитанції.
             </p>
           ) : (
+            <div className="divide-y">
+              {myCommPayments.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+                >
+                  <div>
+                    <p className="font-medium">
+                      {money(p.amount, p.currency)}{" "}
+                      <span className="font-mono text-xs text-muted-foreground">
+                        ({p.bookingId})
+                      </span>
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Отримано: {fmtDate(p.paymentDate)} · Підтвердив: {p.confirmedBy}
+                    </p>
+                    {p.reference && (
+                      <p className="font-mono text-xs text-emerald-700 dark:text-emerald-300">
+                        Референс: {p.reference}
+                      </p>
+                    )}
+                    {p.note && <p className="text-xs text-muted-foreground">{p.note}</p>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Panel>
+
+        <Panel title="Динаміка обороту та нарахованої комісії">
+          <TrendChart data={chartData} bars={chartData.length <= 4} />
+        </Panel>
+      </div>
+
+      {myPayoutRequests.length > 0 && (
+        <div className="mt-5">
+          <Panel title="Архів попередніх запитів на виплату (історичні записи)">
             <div className="divide-y">
               {myPayoutRequests.map((r) => (
                 <div
@@ -1639,15 +1741,14 @@ export function HostIncome() {
                       {money(r.amount, r.currency)}
                     </p>
                     <p className="text-xs text-muted-foreground">
-                      {r.method.toUpperCase()}: {r.destination} ({r.recipientName})
-                      {r.okpo ? ` · ЄДРПОУ/ІПН ${r.okpo}` : ""} · {fmtDateTime(r.requestedAt)}
+                      {r.method.toUpperCase()}: {r.destination} ({r.recipientName}) ·{" "}
+                      {fmtDateTime(r.requestedAt)}
                     </p>
                     {r.transferRef && (
-                      <p className="mt-0.5 font-mono text-xs text-emerald-700 dark:text-emerald-300">
+                      <p className="font-mono text-xs text-muted-foreground">
                         № переказу: {r.transferRef}
                       </p>
                     )}
-                    {r.note && <p className="mt-0.5 text-xs text-muted-foreground">{r.note}</p>}
                   </div>
                   <span className="rounded-full bg-secondary px-2.5 py-1 text-xs font-medium">
                     {PAYOUT_STATUS_LABELS[r.status]}
@@ -1655,52 +1756,13 @@ export function HostIncome() {
                 </div>
               ))}
             </div>
-          )}
-        </Panel>
-
-        <Panel title="Історія скасувань та повернень">
-          {cancelledOrRefunded.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              Скасованих бронювань та повернень за вашими об'єктами немає.
-            </p>
-          ) : (
-            <div className="divide-y">
-              {cancelledOrRefunded.map((b) => {
-                const listing = app.listings.find((l) => l.id === b.listingId);
-                return (
-                  <div
-                    key={b.id}
-                    className="flex flex-wrap items-start justify-between gap-3 py-3 text-sm"
-                  >
-                    <div>
-                      <p className="font-medium">
-                        <span className="font-mono text-xs">{b.id}</span> ·{" "}
-                        {listing?.title ?? "Об'єкт"}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {b.from} — {b.to} · Сума бронювання: {money(b.total, b.currency ?? "UAH")}
-                      </p>
-                      {typeof b.refundAmount === "number" && b.refundAmount > 0 && (
-                        <p className="mt-0.5 text-xs text-amber-700 dark:text-amber-300">
-                          Повернено гостю: {money(b.refundAmount, b.currency ?? "UAH")}
-                          {b.refundRef ? ` · Ref: ${b.refundRef}` : ""}
-                        </p>
-                      )}
-                      {b.refundReason && (
-                        <p className="mt-0.5 text-xs text-muted-foreground">{b.refundReason}</p>
-                      )}
-                    </div>
-                    <BookingStatusPill status={b.status} />
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </Panel>
-      </div>
+          </Panel>
+        </div>
+      )}
 
       <div className="mt-5">
-        <BookingsTable rows={bs} />
+        <PageHeader title="Усі бронювання та статуси підтвердження" />
+        <BookingsTable rows={allHostBookings} />
       </div>
     </>
   );

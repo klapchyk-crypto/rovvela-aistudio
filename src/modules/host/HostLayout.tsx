@@ -39,7 +39,11 @@ export function HostLayout() {
     : [];
   const hasUnread = notices.some((n) => !n.read) || myNotifications.some((n) => !n.read);
   const pendingCount = app.bookings.filter(
-    (b) => isHostOfRecord(b, me) && b.status === "pending",
+    (b) =>
+      isHostOfRecord(b, me) &&
+      (b.status === "pending" ||
+        b.status === "awaiting_stay_confirmation" ||
+        b.status === "needs_review"),
   ).length;
   const unreadThreads = app.threads.filter((t) => isHostOfRecord(t, me) && t.unread).length;
 
@@ -49,7 +53,7 @@ export function HostLayout() {
     { to: "/host/add", label: "Додати об'єкт", icon: HousePlus },
     { to: "/host/calendar", label: "Календар", icon: CalendarDays },
     { to: "/host/bookings", label: "Бронювання", icon: CalendarCheck, badge: pendingCount },
-    { to: "/host/income", label: "Мої фінанси", icon: BarChart3, group: "Взаємодія" },
+    { to: "/host/income", label: "Фінанси та комісія", icon: BarChart3, group: "Взаємодія" },
     { to: "/host/messages", label: "Повідомлення", icon: MessageSquare, badge: unreadThreads },
     { to: "/host/reviews", label: "Відгуки", icon: Star },
     { to: "/host/settings", label: "Налаштування", icon: Settings },

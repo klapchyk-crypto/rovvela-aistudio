@@ -1,1 +1,70 @@
-
+<!doctype html>
+<html lang="uk">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#1f3d2f" />
+    <title>ROVVELA — житло, глемпінги та кемпінги на карті України</title>
+    <meta
+      name="description"
+      content="ROVVELA — туристична платформа: квартири, котеджі, глемпінги, кемпінги та стоянки для автодомів на інтерактивній карті України."
+    />
+    <meta name="author" content="ROVVELA" />
+    <meta property="og:site_name" content="ROVVELA" />
+    <meta property="og:locale" content="uk_UA" />
+    <meta
+      property="og:title"
+      content="ROVVELA — житло, глемпінги та кемпінги на карті України"
+    />
+    <meta
+      property="og:description"
+      content="Туристична платформа ROVVELA: житло та місця на природі на інтерактивній карті України."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Geologica:wght@400;500;600;700&family=Onest:wght@400;500;600;700&display=swap"
+    />
+    <script>
+      (function () {
+        var key = "rovvela:gh-pages-redirect";
+        var target = null;
+        try {
+          target = window.sessionStorage.getItem(key);
+          if (target) {
+            window.sessionStorage.removeItem(key);
+          }
+        } catch (_err) {
+          target = null;
+        }
+        if (!target && window.location.search) {
+          var params = new URLSearchParams(window.location.search);
+          var fallback = params.get("__ghp");
+          if (fallback) {
+            target = fallback;
+          }
+        }
+        if (
+          typeof target === "string" &&
+          target.length > 0 &&
+          target.charAt(0) === "/" &&
+          target.charAt(1) !== "/" &&
+          target.indexOf("\\") === -1
+        ) {
+          window.history.replaceState(null, "", target);
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.spa.tsx"></script>
+  </body>
+</html>

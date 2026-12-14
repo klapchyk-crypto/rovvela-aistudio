@@ -14,7 +14,7 @@ import { Card } from "@/components/ui/card";
 import { TravelShell } from "@/modules/travel/TravelShell";
 import { fmtDateTime } from "../format";
 import { getLegalDocList, interpolateOperatorRequisites } from "../legal-defaults";
-import { updateLegalDocument, useApp } from "../store";
+import { getCurrentHostAgreementVersion, updateLegalDocument, useApp } from "../store";
 import type { LegalConsentType, LegalDocSlug, LegalDocument } from "../types";
 import { Empty, Field, inputClass, PageHeader, Panel } from "../ui/primitives";
 
@@ -420,39 +420,100 @@ export function ControlLegalPage() {
       )}
 
       {tab === "consents" && (
-        <Panel title={`Журнал згод користувачів (${consents.length})`}>
-          {consents.length === 0 ? (
-            <Empty
-              title="Записів згод ще немає"
-              text="Згоди фіксуються автоматично під час реєстрації, прийняття угоди власника та зміни маркетингових налаштувань."
-            />
-          ) : (
-            <div className="divide-y text-sm">
-              {consents.map((c) => (
-                <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
-                  <div>
-                    <p className="font-medium">
-                      {c.userName || c.userEmail || c.userId}{" "}
-                      <span className="text-xs font-normal text-muted-foreground">
-                        ({c.userEmail || c.userId})
-                      </span>
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      {c.documentTitle} · v{c.documentVersion} ·{" "}
-                      {CONSENT_TYPE_LABELS[c.consentType]} ·{" "}
-                      <span className={c.accepted ? "text-emerald-600" : "text-muted-foreground"}>
-                        {c.accepted ? "Прийнято" : "Відкликано / Ні"}
-                      </span>
-                    </p>
-                  </div>
-                  <span className="text-xs text-muted-foreground">
-                    {fmtDateTime(c.acceptedAt)}
-                  </span>
+        <div className="space-y-5">
+          <Panel
+            title={`Прийняті «Умови співпраці власника з ROVVELA» (актуальна версія v${getCurrentHostAgreementVersion(app)})`}
+          >
+            {(() => {
+              const currentHostVer = getCurrentHostAgreementVersion(app);
+              const hostUsers = app.users.filter(
+                (u) =>
+                  u.role === "host" ||
+                  Boolean(u.hostTermsVersion) ||
+                  app.listings.some((l) => l.hostId === u.id || (u.uid && l.hostUid === u.uid)),
+              );
+              if (hostUsers.length === 0) {
+                return (
+                  <p className="text-sm text-muted-foreground">Власників поки не зареєстровано.</p>
+                );
+              }
+              return (
+                <div className="divide-y text-sm">
+                  {hostUsers.map((h) => {
+                    const isCurrent = h.hostTermsVersion === currentHostVer;
+                    return (
+                      <div
+                        key={h.id}
+                        className="flex flex-wrap items-center justify-between gap-2 py-2.5"
+                      >
+                        <div>
+                          <p className="font-medium">
+                            {h.name}{" "}
+                            <span className="text-xs font-normal text-muted-foreground">
+                              ({h.email})
+                            </span>
+                          </p>
+                          <p className="text-xs text-muted-foreground">
+                            {h.hostTermsVersion
+                              ? `Прийнято версію v${h.hostTermsVersion}${h.hostTermsAcceptedAt ? ` · ${fmtDateTime(h.hostTermsAcceptedAt)}` : ""}`
+                              : "Угоду співпраці власника ще не прийнято"}
+                          </p>
+                        </div>
+                        <span
+                          className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                            isCurrent
+                              ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                          }`}
+                        >
+                          {isCurrent
+                            ? `Актуальна (v${currentHostVer})`
+                            : h.hostTermsVersion
+                              ? "Потребує повторного прийняття"
+                              : "Не прийнято"}
+                        </span>
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
-            </div>
-          )}
-        </Panel>
+              );
+            })()}
+          </Panel>
+
+          <Panel title={`Журнал згод користувачів (${consents.length})`}>
+            {consents.length === 0 ? (
+              <Empty
+                title="Записів згод ще немає"
+                text="Згоди фіксуються автоматично під час реєстрації, прийняття угоди власника та зміни маркетингових налаштувань."
+              />
+            ) : (
+              <div className="divide-y text-sm">
+                {consents.map((c) => (
+                  <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 py-3">
+                    <div>
+                      <p className="font-medium">
+                        {c.userName || c.userEmail || c.userId}{" "}
+                        <span className="text-xs font-normal text-muted-foreground">
+                          ({c.userEmail || c.userId})
+                        </span>
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {c.documentTitle} · v{c.documentVersion} ·{" "}
+                        {CONSENT_TYPE_LABELS[c.consentType]} ·{" "}
+                        <span className={c.accepted ? "text-emerald-600" : "text-muted-foreground"}>
+                          {c.accepted ? "Прийнято" : "Відкликано / Ні"}
+                        </span>
+                      </p>
+                    </div>
+                    <span className="text-xs text-muted-foreground">
+                      {fmtDateTime(c.acceptedAt)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Panel>
+        </div>
       )}
     </>
   );

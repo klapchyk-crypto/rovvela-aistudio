@@ -69,7 +69,7 @@ export function getBookedDatesForListing(
   >();
   for (const b of bookings) {
     if (b.listingId !== listingId) continue;
-    if (b.status !== "confirmed") continue;
+    if (b.status !== "confirmed" && b.status !== "checked_in") continue;
     if (!opts?.includeTest && b.isTest) continue;
     const nights = nightsBetween(b.from, b.to);
     for (let i = 0; i < nights; i += 1) {
@@ -137,7 +137,11 @@ export function bookingIssue(
   // Half-open interval [from, to): allows check-out day === next check-in day!
   if (
     bookings.some(
-      (b) => b.listingId === listing.id && b.status === "confirmed" && from < b.to && to > b.from,
+      (b) =>
+        b.listingId === listing.id &&
+        (b.status === "confirmed" || b.status === "checked_in") &&
+        from < b.to &&
+        to > b.from,
     )
   ) {
     return "Ці дати вже заброньовано";
