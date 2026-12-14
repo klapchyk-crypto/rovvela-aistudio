@@ -71,12 +71,14 @@ describe("GitHub Pages Static SPA Deployment Configuration", () => {
     expect(html).not.toContain(FORBIDDEN_SERVER_SECRET_KEY);
   });
 
-  it("configures GitHub Actions deploy-pages workflow safely with Node 22 and no server secrets", () => {
+  it("configures GitHub Actions deploy-pages workflow safely with Node 22, reproducible npm ci, and no server secrets", () => {
     const workflow = readFileSync(
       path.join(ROOT, ".github/workflows/deploy-pages.yml"),
       "utf8",
     );
     expect(workflow).toContain('node-version: "22"');
+    expect(workflow).toContain('cache: "npm"');
+    expect(workflow).toContain("npm ci --no-audit --no-fund");
     expect(workflow).toContain("actions/configure-pages@v5");
     expect(workflow).toContain("npm run build:pages");
     expect(workflow).toContain("actions/upload-pages-artifact@v3");
@@ -86,5 +88,14 @@ describe("GitHub Pages Static SPA Deployment Configuration", () => {
     expect(workflow).toContain("VITE_SUPABASE_PUBLISHABLE_KEY");
     expect(workflow).not.toContain(FORBIDDEN_SERVER_SECRET_KEY);
     expect(workflow).not.toContain("SUPABASE_DB_URL");
+
+    const npmrc = readFileSync(path.join(ROOT, ".npmrc"), "utf8");
+    expect(npmrc).toContain("legacy-peer-deps=true");
+
+    const lockfile = JSON.parse(
+      readFileSync(path.join(ROOT, "package-lock.json"), "utf8"),
+    ) as { lockfileVersion?: number; packages?: Record<string, unknown> };
+    expect(lockfile.lockfileVersion).toBe(3);
+    expect(Object.keys(lockfile.packages ?? {}).length).toBeGreaterThan(100);
   });
 });
