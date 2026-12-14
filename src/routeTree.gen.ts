@@ -10,19 +10,24 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as AboutRouteImport } from './routes/about'
+import { Route as AdminRouteImport } from './routes/admin'
 import { Route as ControlRouteImport } from './routes/control'
 import { Route as FavoritesRouteImport } from './routes/favorites'
 import { Route as HostRouteImport } from './routes/host'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as ProfileRouteImport } from './routes/profile'
 import { Route as TripsRouteImport } from './routes/trips'
+import { Route as AuthCallbackRouteImport } from './routes/auth.callback'
 import { Route as ControlIndexRouteImport } from './routes/control.index'
 import { Route as ControlAnalyticsRouteImport } from './routes/control.analytics'
 import { Route as ControlAuditRouteImport } from './routes/control.audit'
 import { Route as ControlBookingsRouteImport } from './routes/control.bookings'
 import { Route as ControlCategoriesRouteImport } from './routes/control.categories'
+import { Route as ControlLegalRouteImport } from './routes/control.legal'
 import { Route as ControlListingsRouteImport } from './routes/control.listings'
 import { Route as ControlModerationRouteImport } from './routes/control.moderation'
+import { Route as ControlNotificationsRouteImport } from './routes/control.notifications'
 import { Route as ControlPaymentsRouteImport } from './routes/control.payments'
 import { Route as ControlRegionsRouteImport } from './routes/control.regions'
 import { Route as ControlReviewsRouteImport } from './routes/control.reviews'
@@ -36,13 +41,27 @@ import { Route as HostCalendarRouteImport } from './routes/host.calendar'
 import { Route as HostIncomeRouteImport } from './routes/host.income'
 import { Route as HostListingsRouteImport } from './routes/host.listings'
 import { Route as HostMessagesRouteImport } from './routes/host.messages'
+import { Route as HostNotificationsRouteImport } from './routes/host.notifications'
 import { Route as HostReviewsRouteImport } from './routes/host.reviews'
 import { Route as HostSettingsRouteImport } from './routes/host.settings'
+import { Route as LegalIndexRouteImport } from './routes/legal.index'
+import { Route as LegalSlugRouteImport } from './routes/legal.$slug'
 import { Route as ListingIdRouteImport } from './routes/listing.$id'
+import { Route as PayOrderIdRouteImport } from './routes/pay.$orderId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AboutRoute = AboutRouteImport.update({
+  id: '/about',
+  path: '/about',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const AdminRoute = AdminRouteImport.update({
+  id: '/admin',
+  path: '/admin',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ControlRoute = ControlRouteImport.update({
@@ -75,6 +94,11 @@ const TripsRoute = TripsRouteImport.update({
   path: '/trips',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AuthCallbackRoute = AuthCallbackRouteImport.update({
+  id: '/auth/callback',
+  path: '/auth/callback',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ControlIndexRoute = ControlIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -100,6 +124,11 @@ const ControlCategoriesRoute = ControlCategoriesRouteImport.update({
   path: '/categories',
   getParentRoute: () => ControlRoute,
 } as any)
+const ControlLegalRoute = ControlLegalRouteImport.update({
+  id: '/legal',
+  path: '/legal',
+  getParentRoute: () => ControlRoute,
+} as any)
 const ControlListingsRoute = ControlListingsRouteImport.update({
   id: '/listings',
   path: '/listings',
@@ -108,6 +137,11 @@ const ControlListingsRoute = ControlListingsRouteImport.update({
 const ControlModerationRoute = ControlModerationRouteImport.update({
   id: '/moderation',
   path: '/moderation',
+  getParentRoute: () => ControlRoute,
+} as any)
+const ControlNotificationsRoute = ControlNotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
   getParentRoute: () => ControlRoute,
 } as any)
 const ControlPaymentsRoute = ControlPaymentsRouteImport.update({
@@ -175,6 +209,11 @@ const HostMessagesRoute = HostMessagesRouteImport.update({
   path: '/messages',
   getParentRoute: () => HostRoute,
 } as any)
+const HostNotificationsRoute = HostNotificationsRouteImport.update({
+  id: '/notifications',
+  path: '/notifications',
+  getParentRoute: () => HostRoute,
+} as any)
 const HostReviewsRoute = HostReviewsRouteImport.update({
   id: '/reviews',
   path: '/reviews',
@@ -185,26 +224,46 @@ const HostSettingsRoute = HostSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => HostRoute,
 } as any)
+const LegalIndexRoute = LegalIndexRouteImport.update({
+  id: '/legal/',
+  path: '/legal/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LegalSlugRoute = LegalSlugRouteImport.update({
+  id: '/legal/$slug',
+  path: '/legal/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ListingIdRoute = ListingIdRouteImport.update({
   id: '/listing/$id',
   path: '/listing/$id',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PayOrderIdRoute = PayOrderIdRouteImport.update({
+  id: '/pay/$orderId',
+  path: '/pay/$orderId',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/about': typeof AboutRoute
+  '/admin': typeof AdminRoute
   '/control': typeof ControlRouteWithChildren
   '/favorites': typeof FavoritesRoute
   '/host': typeof HostRouteWithChildren
   '/login': typeof LoginRoute
   '/profile': typeof ProfileRoute
   '/trips': typeof TripsRoute
+  '/auth/callback': typeof AuthCallbackRoute
   '/control/analytics': typeof ControlAnalyticsRoute
   '/control/audit': typeof ControlAuditRoute
   '/control/bookings': typeof ControlBookingsRoute
   '/control/categories': typeof ControlCategoriesRoute
+  '/control/legal': typeof ControlLegalRoute
   '/control/listings': typeof ControlListingsRoute
   '/control/moderation': typeof ControlModerationRoute
+  '/control/notifications': typeof ControlNotificationsRoute
   '/control/payments': typeof ControlPaymentsRoute
   '/control/regions': typeof ControlRegionsRoute
   '/control/reviews': typeof ControlReviewsRoute
@@ -217,24 +276,33 @@ export interface FileRoutesByFullPath {
   '/host/income': typeof HostIncomeRoute
   '/host/listings': typeof HostListingsRoute
   '/host/messages': typeof HostMessagesRoute
+  '/host/notifications': typeof HostNotificationsRoute
   '/host/reviews': typeof HostReviewsRoute
   '/host/settings': typeof HostSettingsRoute
+  '/legal/$slug': typeof LegalSlugRoute
   '/listing/$id': typeof ListingIdRoute
+  '/pay/$orderId': typeof PayOrderIdRoute
   '/control/': typeof ControlIndexRoute
   '/host/': typeof HostIndexRoute
+  '/legal/': typeof LegalIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
+  '/about': typeof AboutRoute
+  '/admin': typeof AdminRoute
   '/favorites': typeof FavoritesRoute
   '/login': typeof LoginRoute
   '/profile': typeof ProfileRoute
   '/trips': typeof TripsRoute
+  '/auth/callback': typeof AuthCallbackRoute
   '/control/analytics': typeof ControlAnalyticsRoute
   '/control/audit': typeof ControlAuditRoute
   '/control/bookings': typeof ControlBookingsRoute
   '/control/categories': typeof ControlCategoriesRoute
+  '/control/legal': typeof ControlLegalRoute
   '/control/listings': typeof ControlListingsRoute
   '/control/moderation': typeof ControlModerationRoute
+  '/control/notifications': typeof ControlNotificationsRoute
   '/control/payments': typeof ControlPaymentsRoute
   '/control/regions': typeof ControlRegionsRoute
   '/control/reviews': typeof ControlReviewsRoute
@@ -247,27 +315,36 @@ export interface FileRoutesByTo {
   '/host/income': typeof HostIncomeRoute
   '/host/listings': typeof HostListingsRoute
   '/host/messages': typeof HostMessagesRoute
+  '/host/notifications': typeof HostNotificationsRoute
   '/host/reviews': typeof HostReviewsRoute
   '/host/settings': typeof HostSettingsRoute
+  '/legal/$slug': typeof LegalSlugRoute
   '/listing/$id': typeof ListingIdRoute
+  '/pay/$orderId': typeof PayOrderIdRoute
   '/control': typeof ControlIndexRoute
   '/host': typeof HostIndexRoute
+  '/legal': typeof LegalIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/about': typeof AboutRoute
+  '/admin': typeof AdminRoute
   '/control': typeof ControlRouteWithChildren
   '/favorites': typeof FavoritesRoute
   '/host': typeof HostRouteWithChildren
   '/login': typeof LoginRoute
   '/profile': typeof ProfileRoute
   '/trips': typeof TripsRoute
+  '/auth/callback': typeof AuthCallbackRoute
   '/control/analytics': typeof ControlAnalyticsRoute
   '/control/audit': typeof ControlAuditRoute
   '/control/bookings': typeof ControlBookingsRoute
   '/control/categories': typeof ControlCategoriesRoute
+  '/control/legal': typeof ControlLegalRoute
   '/control/listings': typeof ControlListingsRoute
   '/control/moderation': typeof ControlModerationRoute
+  '/control/notifications': typeof ControlNotificationsRoute
   '/control/payments': typeof ControlPaymentsRoute
   '/control/regions': typeof ControlRegionsRoute
   '/control/reviews': typeof ControlReviewsRoute
@@ -280,28 +357,37 @@ export interface FileRoutesById {
   '/host/income': typeof HostIncomeRoute
   '/host/listings': typeof HostListingsRoute
   '/host/messages': typeof HostMessagesRoute
+  '/host/notifications': typeof HostNotificationsRoute
   '/host/reviews': typeof HostReviewsRoute
   '/host/settings': typeof HostSettingsRoute
+  '/legal/$slug': typeof LegalSlugRoute
   '/listing/$id': typeof ListingIdRoute
+  '/pay/$orderId': typeof PayOrderIdRoute
   '/control/': typeof ControlIndexRoute
   '/host/': typeof HostIndexRoute
+  '/legal/': typeof LegalIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/about'
+    | '/admin'
     | '/control'
     | '/favorites'
     | '/host'
     | '/login'
     | '/profile'
     | '/trips'
+    | '/auth/callback'
     | '/control/analytics'
     | '/control/audit'
     | '/control/bookings'
     | '/control/categories'
+    | '/control/legal'
     | '/control/listings'
     | '/control/moderation'
+    | '/control/notifications'
     | '/control/payments'
     | '/control/regions'
     | '/control/reviews'
@@ -314,24 +400,33 @@ export interface FileRouteTypes {
     | '/host/income'
     | '/host/listings'
     | '/host/messages'
+    | '/host/notifications'
     | '/host/reviews'
     | '/host/settings'
+    | '/legal/$slug'
     | '/listing/$id'
+    | '/pay/$orderId'
     | '/control/'
     | '/host/'
+    | '/legal/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
+    | '/about'
+    | '/admin'
     | '/favorites'
     | '/login'
     | '/profile'
     | '/trips'
+    | '/auth/callback'
     | '/control/analytics'
     | '/control/audit'
     | '/control/bookings'
     | '/control/categories'
+    | '/control/legal'
     | '/control/listings'
     | '/control/moderation'
+    | '/control/notifications'
     | '/control/payments'
     | '/control/regions'
     | '/control/reviews'
@@ -344,26 +439,35 @@ export interface FileRouteTypes {
     | '/host/income'
     | '/host/listings'
     | '/host/messages'
+    | '/host/notifications'
     | '/host/reviews'
     | '/host/settings'
+    | '/legal/$slug'
     | '/listing/$id'
+    | '/pay/$orderId'
     | '/control'
     | '/host'
+    | '/legal'
   id:
     | '__root__'
     | '/'
+    | '/about'
+    | '/admin'
     | '/control'
     | '/favorites'
     | '/host'
     | '/login'
     | '/profile'
     | '/trips'
+    | '/auth/callback'
     | '/control/analytics'
     | '/control/audit'
     | '/control/bookings'
     | '/control/categories'
+    | '/control/legal'
     | '/control/listings'
     | '/control/moderation'
+    | '/control/notifications'
     | '/control/payments'
     | '/control/regions'
     | '/control/reviews'
@@ -376,22 +480,32 @@ export interface FileRouteTypes {
     | '/host/income'
     | '/host/listings'
     | '/host/messages'
+    | '/host/notifications'
     | '/host/reviews'
     | '/host/settings'
+    | '/legal/$slug'
     | '/listing/$id'
+    | '/pay/$orderId'
     | '/control/'
     | '/host/'
+    | '/legal/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  AboutRoute: typeof AboutRoute
+  AdminRoute: typeof AdminRoute
   ControlRoute: typeof ControlRouteWithChildren
   FavoritesRoute: typeof FavoritesRoute
   HostRoute: typeof HostRouteWithChildren
   LoginRoute: typeof LoginRoute
   ProfileRoute: typeof ProfileRoute
   TripsRoute: typeof TripsRoute
+  AuthCallbackRoute: typeof AuthCallbackRoute
+  LegalSlugRoute: typeof LegalSlugRoute
   ListingIdRoute: typeof ListingIdRoute
+  PayOrderIdRoute: typeof PayOrderIdRoute
+  LegalIndexRoute: typeof LegalIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -401,6 +515,20 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/about': {
+      id: '/about'
+      path: '/about'
+      fullPath: '/about'
+      preLoaderRoute: typeof AboutRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/admin': {
+      id: '/admin'
+      path: '/admin'
+      fullPath: '/admin'
+      preLoaderRoute: typeof AdminRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/control': {
@@ -445,6 +573,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof TripsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/auth/callback': {
+      id: '/auth/callback'
+      path: '/auth/callback'
+      fullPath: '/auth/callback'
+      preLoaderRoute: typeof AuthCallbackRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/control/': {
       id: '/control/'
       path: '/'
@@ -480,6 +615,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ControlCategoriesRouteImport
       parentRoute: typeof ControlRoute
     }
+    '/control/legal': {
+      id: '/control/legal'
+      path: '/legal'
+      fullPath: '/control/legal'
+      preLoaderRoute: typeof ControlLegalRouteImport
+      parentRoute: typeof ControlRoute
+    }
     '/control/listings': {
       id: '/control/listings'
       path: '/listings'
@@ -492,6 +634,13 @@ declare module '@tanstack/react-router' {
       path: '/moderation'
       fullPath: '/control/moderation'
       preLoaderRoute: typeof ControlModerationRouteImport
+      parentRoute: typeof ControlRoute
+    }
+    '/control/notifications': {
+      id: '/control/notifications'
+      path: '/notifications'
+      fullPath: '/control/notifications'
+      preLoaderRoute: typeof ControlNotificationsRouteImport
       parentRoute: typeof ControlRoute
     }
     '/control/payments': {
@@ -585,6 +734,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HostMessagesRouteImport
       parentRoute: typeof HostRoute
     }
+    '/host/notifications': {
+      id: '/host/notifications'
+      path: '/notifications'
+      fullPath: '/host/notifications'
+      preLoaderRoute: typeof HostNotificationsRouteImport
+      parentRoute: typeof HostRoute
+    }
     '/host/reviews': {
       id: '/host/reviews'
       path: '/reviews'
@@ -599,11 +755,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof HostSettingsRouteImport
       parentRoute: typeof HostRoute
     }
+    '/legal/': {
+      id: '/legal/'
+      path: '/legal'
+      fullPath: '/legal/'
+      preLoaderRoute: typeof LegalIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/legal/$slug': {
+      id: '/legal/$slug'
+      path: '/legal/$slug'
+      fullPath: '/legal/$slug'
+      preLoaderRoute: typeof LegalSlugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/listing/$id': {
       id: '/listing/$id'
       path: '/listing/$id'
       fullPath: '/listing/$id'
       preLoaderRoute: typeof ListingIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/pay/$orderId': {
+      id: '/pay/$orderId'
+      path: '/pay/$orderId'
+      fullPath: '/pay/$orderId'
+      preLoaderRoute: typeof PayOrderIdRouteImport
       parentRoute: typeof rootRouteImport
     }
   }
@@ -614,8 +791,10 @@ interface ControlRouteChildren {
   ControlAuditRoute: typeof ControlAuditRoute
   ControlBookingsRoute: typeof ControlBookingsRoute
   ControlCategoriesRoute: typeof ControlCategoriesRoute
+  ControlLegalRoute: typeof ControlLegalRoute
   ControlListingsRoute: typeof ControlListingsRoute
   ControlModerationRoute: typeof ControlModerationRoute
+  ControlNotificationsRoute: typeof ControlNotificationsRoute
   ControlPaymentsRoute: typeof ControlPaymentsRoute
   ControlRegionsRoute: typeof ControlRegionsRoute
   ControlReviewsRoute: typeof ControlReviewsRoute
@@ -630,8 +809,10 @@ const ControlRouteChildren: ControlRouteChildren = {
   ControlAuditRoute: ControlAuditRoute,
   ControlBookingsRoute: ControlBookingsRoute,
   ControlCategoriesRoute: ControlCategoriesRoute,
+  ControlLegalRoute: ControlLegalRoute,
   ControlListingsRoute: ControlListingsRoute,
   ControlModerationRoute: ControlModerationRoute,
+  ControlNotificationsRoute: ControlNotificationsRoute,
   ControlPaymentsRoute: ControlPaymentsRoute,
   ControlRegionsRoute: ControlRegionsRoute,
   ControlReviewsRoute: ControlReviewsRoute,
@@ -651,6 +832,7 @@ interface HostRouteChildren {
   HostIncomeRoute: typeof HostIncomeRoute
   HostListingsRoute: typeof HostListingsRoute
   HostMessagesRoute: typeof HostMessagesRoute
+  HostNotificationsRoute: typeof HostNotificationsRoute
   HostReviewsRoute: typeof HostReviewsRoute
   HostSettingsRoute: typeof HostSettingsRoute
   HostIndexRoute: typeof HostIndexRoute
@@ -663,6 +845,7 @@ const HostRouteChildren: HostRouteChildren = {
   HostIncomeRoute: HostIncomeRoute,
   HostListingsRoute: HostListingsRoute,
   HostMessagesRoute: HostMessagesRoute,
+  HostNotificationsRoute: HostNotificationsRoute,
   HostReviewsRoute: HostReviewsRoute,
   HostSettingsRoute: HostSettingsRoute,
   HostIndexRoute: HostIndexRoute,
@@ -672,13 +855,19 @@ const HostRouteWithChildren = HostRoute._addFileChildren(HostRouteChildren)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  AboutRoute: AboutRoute,
+  AdminRoute: AdminRoute,
   ControlRoute: ControlRouteWithChildren,
   FavoritesRoute: FavoritesRoute,
   HostRoute: HostRouteWithChildren,
   LoginRoute: LoginRoute,
   ProfileRoute: ProfileRoute,
   TripsRoute: TripsRoute,
+  AuthCallbackRoute: AuthCallbackRoute,
+  LegalSlugRoute: LegalSlugRoute,
   ListingIdRoute: ListingIdRoute,
+  PayOrderIdRoute: PayOrderIdRoute,
+  LegalIndexRoute: LegalIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

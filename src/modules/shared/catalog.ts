@@ -77,6 +77,7 @@ export const STATUS_LABELS: Record<ListingStatus, string> = {
   paused: "Призупинено",
   blocked: "Заблоковано",
   archived: "В архіві",
+  deleted: "Видалено",
 };
 
 export const BOOKING_LABELS: Record<BookingStatus, string> = {

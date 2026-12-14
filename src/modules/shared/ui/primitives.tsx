@@ -56,6 +56,7 @@ const LISTING_TONE: Record<ListingStatus, Tone> = {
   paused: "info",
   blocked: "danger",
   archived: "neutral",
+  deleted: "danger",
 };
 const BOOKING_TONE: Record<BookingStatus, Tone> = {
   awaiting_payment: "neutral",

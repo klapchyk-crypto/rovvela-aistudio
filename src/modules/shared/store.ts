@@ -43,6 +43,7 @@ import {
 import {
   DECISIONS,
   evaluateListingSafety,
+  isListingDeleted,
   isVisibleToTravelers,
   validateForm,
   type Decision,
@@ -59,6 +60,7 @@ import {
   loadPublicCatalog,
   persistAdjustCommissionEntry,
   persistAppNotification,
+  persistArchiveListing,
   persistAuditOnly,
   persistBookingPaymentConfirmed,
   persistBookingPaymentFailed,
@@ -161,6 +163,7 @@ let refreshSeq = 0;
 const listeners = new Set<() => void>();
 const authListeners = new Set<() => void>();
 const lockListeners = new Set<() => void>();
+const deletedListingIds = new Set<string>();
 let saveError: (() => void) | null = null;
 
 function isTestEnvironment(): boolean {
@@ -249,7 +252,14 @@ function load(): AppState {
       const raw = window.localStorage.getItem(KEY);
       if (raw) {
         const parsed = JSON.parse(raw) as AppState;
-        if (parsed.version === STATE_VERSION) return parsed;
+        if (parsed.version === STATE_VERSION) {
+          return {
+            ...parsed,
+            listings: parsed.listings.filter(
+              (l) => !isListingDeleted(l) && !deletedListingIds.has(l.id),
+            ),
+          };
+        }
       }
     } catch {
       /* corrupted or unavailable storage: fall back to seed */
@@ -350,6 +360,7 @@ export function getLockedBookingsForAvailability(
 export function resetDemo() {
   seed = buildSeed();
   bookingLocks = [];
+  deletedListingIds.clear();
   emitLocks();
   setState(() => ({ ...getSeed(), role: getState().role }));
 }
@@ -473,7 +484,9 @@ export async function refreshFromSupabase() {
                 ...fallback.users.filter((u) => u.id !== loadedData.currentUserRecord.id),
                 loadedData.currentUserRecord,
               ],
-          listings: loadedData.dbSeeded ? (loadedData.state.listings ?? []) : fallback.listings,
+          listings: (loadedData.dbSeeded ? (loadedData.state.listings ?? []) : fallback.listings).filter(
+            (l) => !isListingDeleted(l) && !deletedListingIds.has(l.id),
+          ),
           bookings: loadedData.dbSeeded ? (loadedData.state.bookings ?? []) : fallback.bookings,
           payments: loadedData.dbSeeded ? (loadedData.state.payments ?? []) : fallback.payments,
           payoutRequests: loadedData.dbSeeded
@@ -551,7 +564,9 @@ export async function refreshFromSupabase() {
           disabledCategories: pub.state.disabledCategories ?? [],
           regions: mergeCanonicalRegions(pub.state.regions ?? []),
           users: pub.state.users ?? [],
-          listings: pub.state.listings ?? [],
+          listings: (pub.state.listings ?? []).filter(
+            (l) => !isListingDeleted(l) && !deletedListingIds.has(l.id),
+          ),
           reviews: pub.state.reviews ?? [],
           legalDocs: pub.state.legalDocs ?? DEFAULT_LEGAL_DOCS,
           legalDocVersions: [],
@@ -1532,13 +1547,13 @@ export const rejectBooking = (id: string, reason?: string) => {
 
 export const updateProfile = (
   id: string,
-  patch: Partial<Pick<User, "name" | "email" | "phone" | "city" | "about">>,
+  patch: Partial<Pick<User, "name" | "email" | "phone" | "city" | "about" | "avatarUrl" | "notificationPrefs">>,
 ) => {
   assertVerifiedSession();
   setState((s) => ({ ...s, users: s.users.map((u) => (u.id === id ? { ...u, ...patch } : u)) }));
   if (canWriteSupabase(false) && authSession.uid) {
     const targetId = id === authSession.uid || authSession.isAdmin ? id : authSession.uid;
-    const { email: _email, ...safePatch } = patch;
+    const { email: _email, notificationPrefs: _prefs, ...safePatch } = patch;
     void persistUserFields(targetId, { ...safePatch, lastActive: now() }).catch((err) => {
       reportAsyncError(err, "Не вдалося зберегти профіль у Supabase");
       void refreshFromSupabase();
@@ -1776,6 +1791,22 @@ export const saveDraft = (draft: Draft) => {
   }
 };
 
+/** Persists the draft immediately and resolves ONLY after cloud confirmation when Supabase is active. */
+export async function saveDraftNow(draft: Draft): Promise<{ synced: "cloud" | "local"; savedAt: string }> {
+  const savedAt = now();
+  const stamped = { ...draft, savedAt };
+  if (draftSaveTimer) {
+    clearTimeout(draftSaveTimer);
+    draftSaveTimer = null;
+  }
+  setState((s) => ({ ...s, draft: stamped }));
+  if (canWriteSupabase(false) && authSession.uid) {
+    await persistDraft(authSession.uid, stamped);
+    return { synced: "cloud", savedAt };
+  }
+  return { synced: "local", savedAt };
+}
+
 export const clearDraft = () => {
   if (draftSaveTimer) {
     clearTimeout(draftSaveTimer);
@@ -1791,11 +1822,11 @@ export function startNewDraft() {
   saveDraft({ listingId: "", step: 1, agreed: false, savedAt: now(), form: emptyForm() });
 }
 
-export function editListingAsDraft(id: string) {
+export function editListingAsDraft(id: string, initialStep = 1) {
   let nextDraft: Draft | null = null;
   setState((s) => {
     const l = s.listings.find((x) => x.id === id);
-    if (!l) return s;
+    if (!l || isListingDeleted(l)) return s;
     assertCanManageListing(s, l);
     if (l.status === "blocked" && !isAdminActor(s)) {
       throw new Error("Заблоковане оголошення може змінити або відновити лише адміністратор");
@@ -1814,9 +1845,11 @@ export function editListingAsDraft(id: string) {
       createdAt: _ca,
       updatedAt: _u,
       history: _hi,
+      deletedAt: _del,
       ...form
     } = l;
-    nextDraft = { listingId: id, step: 1, agreed: false, savedAt: now(), form };
+    const clampedStep = Math.max(1, Math.min(9, Math.round(initialStep)));
+    nextDraft = { listingId: id, step: clampedStep, agreed: false, savedAt: now(), form };
     return { ...s, draft: nextDraft };
   });
   if (nextDraft && canWriteSupabase(false) && authSession.uid) {
@@ -2023,28 +2056,122 @@ export const hostPause = (id: string, pause: boolean) => {
   }
 };
 
+export const archiveListing = (id: string, archive: boolean): Promise<void> => {
+  assertCommercialWriteAllowed();
+  let updated: Listing | undefined;
+  let prevSnapshot: Listing | undefined;
+  setState((s) => {
+    const target = s.listings.find((x) => x.id === id);
+    if (!target || isListingDeleted(target)) return s;
+    assertCanManageListing(s, target);
+    const adminActor = isAdminActor(s);
+    if (!adminActor && target.status === "blocked") {
+      throw new Error("Заблоковане оголошення може змінити або відновити лише адміністратор");
+    }
+    if (!adminActor && !archive && target.status === "paused" && target.pausedBy === "admin") {
+      throw new Error("Оголошення призупинено адміністратором і потребує перевірки перед відновленням");
+    }
+    if (archive) {
+      const activeBookings = s.bookings.filter(
+        (b) =>
+          b.listingId === id &&
+          !b.isTest &&
+          ["pending", "confirmed", "checked_in", "awaiting_stay_confirmation"].includes(b.status),
+      );
+      if (activeBookings.length > 0) {
+        throw new Error(
+          `Неможливо перемістити в архів об'єкт із активними бронюваннями (${activeBookings.length} шт.). Спочатку завершіть або скасуйте їх.`,
+        );
+      }
+    }
+    prevSnapshot = target;
+    return patchListing(s, id, (l) => {
+      const nextStatus: ListingStatus = archive ? "archived" : "published";
+      updated = {
+        ...l,
+        status: nextStatus,
+        pausedBy: "",
+        updatedAt: now(),
+        history: [
+          ...l.history,
+          {
+            at: now(),
+            actor: adminActor ? "Адміністратор" : "Власник",
+            action: archive ? "Об'єкт переміщено в архів" : "Об'єкт відновлено з архіву",
+            note: "",
+          },
+        ],
+      };
+      return updated;
+    });
+  });
+  if (updated && canWriteSupabase()) {
+    return persistArchiveListing(id, archive).catch(async (err) => {
+      if (prevSnapshot) {
+        setState((s) => patchListing(s, id, () => prevSnapshot!));
+      }
+      reportAsyncError(err, "Не вдалося оновити архівний статус об'єкта");
+      await refreshFromSupabase();
+      throw err;
+    });
+  }
+  return Promise.resolve();
+};
+
 export const deleteListing = (id: string): Promise<void> => {
   assertCommercialWriteAllowed();
   let asAdmin = Boolean(authSession.isAdmin);
   let removed = false;
+  let prevListing: Listing | undefined;
+  let clearedDraft = false;
   setState((s) => {
     const target = s.listings.find((x) => x.id === id);
     if (!target) return s;
     assertCanManageListing(s, target);
     asAdmin = isAdminActor(s);
+    if (!target.isDemo) {
+      const activeBookings = s.bookings.filter(
+        (b) =>
+          b.listingId === id &&
+          !b.isTest &&
+          ["pending", "confirmed", "checked_in", "awaiting_stay_confirmation"].includes(b.status),
+      );
+      if (activeBookings.length > 0) {
+        throw new Error(
+          `Неможливо видалити об'єкт із активними бронюваннями (${activeBookings.length} шт.). Спочатку завершіть або скасуйте їх.`,
+        );
+      }
+    }
+    prevListing = target;
     removed = true;
+    deletedListingIds.add(id);
+    clearedDraft = s.draft?.listingId === id;
     return {
       ...s,
       listings: s.listings.filter((l) => l.id !== id),
       favorites: s.favorites.filter((fid) => fid !== id),
+      draft: clearedDraft ? null : s.draft,
     };
   });
   if (removed && canWriteSupabase()) {
-    return persistDeleteListing(id, { asAdmin }).catch(async (err) => {
-      reportAsyncError(err, "Не вдалося видалити об'єкт");
-      await refreshFromSupabase();
-      throw err;
-    });
+    return persistDeleteListing(id, { asAdmin })
+      .then(() => {
+        if (clearedDraft && authSession.uid) {
+          void persistDraft(authSession.uid, null).catch(() => {});
+        }
+      })
+      .catch(async (err) => {
+        deletedListingIds.delete(id);
+        if (prevListing) {
+          setState((s) => ({
+            ...s,
+            listings: s.listings.some((l) => l.id === id) ? s.listings : [prevListing!, ...s.listings],
+          }));
+        }
+        reportAsyncError(err, "Не вдалося видалити об'єкт");
+        await refreshFromSupabase();
+        throw err;
+      });
   }
   return Promise.resolve();
 };
@@ -2308,7 +2435,14 @@ export const markNoticesRead = (hostId: string) => {
       if (match && !n.read) idsToMark.push(n.id);
       return match ? { ...n, read: true } : n;
     });
-    return { ...s, notices: nextNotices };
+    const nextNotifs = s.notifications.map((n) => {
+      const match =
+        n.userId === hostId ||
+        (me && (n.userUid === me.uid || n.userUid === me.id || n.userId === me.id));
+      if (match && !n.read && !idsToMark.includes(n.id)) idsToMark.push(n.id);
+      return match ? { ...n, read: true } : n;
+    });
+    return { ...s, notices: nextNotices, notifications: nextNotifs };
   });
   if (canWriteSupabase() && idsToMark.length) {
     void persistNotificationsRead(idsToMark).catch((err) =>
@@ -2316,6 +2450,7 @@ export const markNoticesRead = (hostId: string) => {
     );
   }
 };
+
 
 export const sendThreadMessage = (threadId: string, text: string) => {
   assertCommercialWriteAllowed();
@@ -4027,14 +4162,21 @@ export async function emitCommercialNotification(input: {
 export function markSingleNotificationRead(notificationId: string) {
   let changed = false;
   setState((s) => {
-    const next = (s.notifications ?? []).map((n) => {
+    const nextNotifications = (s.notifications ?? []).map((n) => {
       if (n.id === notificationId && !n.read) {
         changed = true;
         return { ...n, read: true };
       }
       return n;
     });
-    return changed ? { ...s, notifications: next } : s;
+    const nextNotices = (s.notices ?? []).map((n) => {
+      if (n.id === notificationId && !n.read) {
+        changed = true;
+        return { ...n, read: true };
+      }
+      return n;
+    });
+    return changed ? { ...s, notifications: nextNotifications, notices: nextNotices } : s;
   });
   if (canWriteSupabase() && changed) {
     void persistNotificationsRead([notificationId]).catch(() => {});

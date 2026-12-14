@@ -22,6 +22,7 @@ describe("App routing", () => {
     "/host/bookings",
     "/host/income",
     "/host/messages",
+    "/host/notifications",
     "/host/reviews",
     "/host/settings",
     "/control",

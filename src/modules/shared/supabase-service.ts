@@ -112,6 +112,9 @@ function mapProfileRow(row: Record<string, unknown>): User {
       ? { restrictionReason: row["restriction_reason"] }
       : {}),
     ...(typeof row["restricted_at"] === "string" ? { restrictedAt: row["restricted_at"] } : {}),
+    ...(typeof row["avatar_url"] === "string" && row["avatar_url"]
+      ? { avatarUrl: row["avatar_url"] }
+      : {}),
   };
 }
 
@@ -130,6 +133,9 @@ function mapPublicHostRow(row: Record<string, unknown>): User {
     about: "",
     activity: [],
     ...(row["new_bookings_restricted"] ? { newBookingsRestricted: true } : {}),
+    ...(typeof row["avatar_url"] === "string" && row["avatar_url"]
+      ? { avatarUrl: row["avatar_url"] }
+      : {}),
   };
 }
 
@@ -188,24 +194,26 @@ function mapListingRows(
     }
   }
 
-  return listingRows.map((row) => {
-    const id = String(row["id"] ?? "");
-    const category = String(row["category"] ?? "house") as CategoryId;
-    const rawPhotos = (photosByListing.get(id) ?? [])
-      .sort((a, b) => a.sort - b.sort)
-      .map((p) => resolveListingPhotoUrl(p.url, category));
-    const hostUid = typeof row["host_auth_uid"] === "string" ? row["host_auth_uid"] : undefined;
+  return listingRows
+    .filter((row) => String(row["status"] ?? "") !== "deleted" && !row["deleted_at"])
+    .map((row) => {
+      const id = String(row["id"] ?? "");
+      const category = String(row["category"] ?? "house") as CategoryId;
+      const rawPhotos = (photosByListing.get(id) ?? [])
+        .sort((a, b) => a.sort - b.sort)
+        .map((p) => resolveListingPhotoUrl(p.url, category));
+      const hostUid = typeof row["host_auth_uid"] === "string" ? row["host_auth_uid"] : undefined;
 
-    const blockedReasons = blockedReasonsByListing.get(id);
+      const blockedReasons = blockedReasonsByListing.get(id);
 
-    return {
-      id,
-      category,
-      status: String(row["status"] ?? "draft") as ListingStatus,
-      isDemo: Boolean(row["is_demo"]),
-      ...(row["is_test"] ? { isTest: true } : {}),
-      hostId: String(row["host_id"] ?? ""),
-      ...(hostUid ? { hostUid } : {}),
+      return {
+        id,
+        category,
+        status: String(row["status"] ?? "draft") as ListingStatus,
+        isDemo: Boolean(row["is_demo"]),
+        ...(row["is_test"] ? { isTest: true } : {}),
+        hostId: String(row["host_id"] ?? ""),
+        ...(hostUid ? { hostUid } : {}),
       pausedBy: (row["paused_by"] === "host" || row["paused_by"] === "admin"
         ? row["paused_by"]
         : "") as Listing["pausedBy"],
@@ -256,11 +264,14 @@ function mapListingRows(
       createdAt: String(row["created_at"] ?? nowIso()),
       updatedAt: String(row["updated_at"] ?? nowIso()),
       history: Array.isArray(row["history"]) ? (row["history"] as Listing["history"]) : [],
-      ...(row["commission_override_pct"] !== null && row["commission_override_pct"] !== undefined
-        ? { commissionOverridePct: Number(row["commission_override_pct"]) }
-        : {}),
-    };
-  });
+        ...(row["commission_override_pct"] !== null && row["commission_override_pct"] !== undefined
+          ? { commissionOverridePct: Number(row["commission_override_pct"]) }
+          : {}),
+        ...(typeof row["deleted_at"] === "string" && row["deleted_at"]
+          ? { deletedAt: row["deleted_at"] }
+          : {}),
+      };
+    });
 }
 
 function mapBookingRow(row: Record<string, unknown>): Booking {
@@ -752,7 +763,7 @@ export async function loadPublicCatalog(): Promise<PublicCatalogLoadResult> {
   const [settingsRes, listingsRes, photosRes, amenitiesRes, seasonalRes, availRes, reviewsRes, hostsRes] =
     await Promise.all([
       client.from("platform_settings").select("*").eq("id", "platform").maybeSingle(),
-      client.from("listings").select("*").in("status", ["published", "demo"]),
+      client.from("listings").select("*").in("status", ["published", "demo"]).neq("status", "deleted"),
       client.from("listing_photos").select("*"),
       client.from("listing_amenities").select("*"),
       client.from("seasonal_prices").select("*"),
@@ -914,7 +925,7 @@ export async function loadAuthenticatedUserData(
     commissionRateHistoryRes,
   ] = await Promise.all([
     client.from("platform_settings").select("*").eq("id", "platform").maybeSingle(),
-    client.from("listings").select("*"),
+    client.from("listings").select("*").neq("status", "deleted"),
     client.from("listing_photos").select("*"),
     client.from("listing_amenities").select("*"),
     client.from("seasonal_prices").select("*"),
@@ -1137,6 +1148,7 @@ export async function persistUserFields(
     marketingConsentUpdatedAt: string;
     lastActive: string;
     isTester: boolean;
+    avatarUrl: string;
   }>,
 ): Promise<void> {
   const client = getClient();
@@ -1160,6 +1172,7 @@ export async function persistUserFields(
     payload["marketing_consent_updated_at"] = patch.marketingConsentUpdatedAt;
   if (patch.lastActive !== undefined) payload["last_active_at"] = patch.lastActive;
   if (patch.isTester !== undefined) payload["is_tester"] = patch.isTester;
+  if (patch.avatarUrl !== undefined) payload["avatar_url"] = patch.avatarUrl || null;
 
   if (Object.keys(payload).length === 0) return;
   const { error } = await client.from("profiles").update(payload).eq("id", profileId);
@@ -1401,6 +1414,30 @@ export async function persistListing(
   }
 }
 
+export async function persistArchiveListing(
+  id: string,
+  archive: boolean,
+): Promise<void> {
+  const client = getClient();
+  const rpcRes = await client.rpc("host_archive_listing", {
+    p_listing_id: id,
+    p_archive: archive,
+  });
+  if (!rpcRes.error) return;
+  const isMissingRpc =
+    /host_archive_listing|PGRST202|Could not find the function/i.test(
+      rpcRes.error.message,
+    );
+  if (!isMissingRpc) {
+    throw new Error(rpcRes.error.message);
+  }
+  const { error } = await client
+    .from("listings")
+    .update({ status: archive ? "archived" : "published", paused_by: "" })
+    .eq("id", id);
+  if (error) throw new Error(error.message);
+}
+
 export async function persistDeleteListing(
   id: string,
   opts?: { asAdmin?: boolean },
@@ -1418,12 +1455,24 @@ export async function persistDeleteListing(
     if (!isMissingRpc) {
       throw new Error(rpcRes.error.message);
     }
+  } else {
+    const hostRpc = await client.rpc("host_delete_listing_safe", {
+      p_listing_id: id,
+    });
+    if (!hostRpc.error) return;
+    const isMissingHostRpc =
+      /host_delete_listing_safe|PGRST202|Could not find the function/i.test(
+        hostRpc.error.message,
+      );
+    if (!isMissingHostRpc) {
+      throw new Error(hostRpc.error.message);
+    }
   }
   const { error } = await client.from("listings").delete().eq("id", id);
   if (error) {
     if (error.code === "23503" || /foreign key constraint|violates foreign key/i.test(error.message)) {
       throw new Error(
-        "Неможливо видалити об'єкт напряму: у базі даних є пов'язані бронювання або комісії. Застосуйте SQL-міграцію 0013 у Supabase SQL Editor та повторіть видалення.",
+        "Неможливо видалити об'єкт напряму: у базі даних є пов'язані бронювання або комісії. Застосуйте SQL-міграцію 0014 у Supabase SQL Editor та повторіть видалення.",
       );
     }
     throw new Error(error.message);

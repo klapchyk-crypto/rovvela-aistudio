@@ -23,7 +23,8 @@ export type ListingStatus =
   | "rejected"
   | "paused"
   | "blocked"
-  | "archived";
+  | "archived"
+  | "deleted";
 
 export type Currency = "UAH" | "EUR" | "USD";
 export type Cancellation = "flexible" | "moderate" | "strict";
@@ -101,6 +102,8 @@ export interface Listing extends ListingForm {
   history: HistoryEntry[];
   /** Optional admin-configured commission override (%) for this specific listing */
   commissionOverridePct?: number | null;
+  /** Soft-delete timestamp when historical bookings/payments must be preserved. */
+  deletedAt?: string;
 }
 
 export interface Draft {
@@ -154,6 +157,15 @@ export interface User {
   newBookingsRestricted?: boolean;
   restrictionReason?: string;
   restrictedAt?: string;
+  /** Optional profile avatar URL (Supabase Storage or OAuth avatar). */
+  avatarUrl?: string;
+  /** Host notification preferences (UI-stored / profile-synced). */
+  notificationPrefs?: {
+    newBookings: boolean;
+    bookingChanges: boolean;
+    checkInReminders: boolean;
+    messages: boolean;
+  };
 }
 
 export type BookingStatus =
