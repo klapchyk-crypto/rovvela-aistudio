@@ -1,7 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { lazyRoute } from "@/modules/shared/ui/lazy-route";
-
-const HostReviews = lazyRoute(() => import("@/modules/host/HostPages"), "HostReviews");
+import { HostReviews } from "@/modules/host/HostPages";
 export const Route = createFileRoute("/host/reviews")({
   head: () => ({ meta: [
     { title: "Відгуки — ROVVELA HOST" },

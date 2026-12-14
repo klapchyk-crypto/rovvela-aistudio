@@ -21,7 +21,7 @@ alter table public.availability
 alter table public.bookings
   add column if not exists expires_at timestamptz;
 
--- 3. Allow 'rejected' in bookings.status check constraint safely (without touching payment_status constraint)
+-- 3. Allow 'rejected' in bookings.status check constraint safely
 do $$
 declare
   v_constraint text;
@@ -34,13 +34,7 @@ begin
     where nsp.nspname = 'public'
       and rel.relname = 'bookings'
       and con.contype = 'c'
-      and (
-        con.conname = 'bookings_status_check'
-        or (
-          pg_get_constraintdef(con.oid) like '%awaiting_payment%'
-          and pg_get_constraintdef(con.oid) not like '%payment_status%'
-        )
-      )
+      and pg_get_constraintdef(con.oid) like '%status%'
   loop
     execute format('alter table public.bookings drop constraint %I', v_constraint);
   end loop;
@@ -50,7 +44,7 @@ alter table public.bookings
   add constraint bookings_status_check
   check (status in ('awaiting_payment', 'pending', 'confirmed', 'completed', 'rejected', 'cancelled'));
 
--- Ensure exclusion constraints ignore rejected/cancelled/completed bookings while preserving DEMO/TEST isolation
+-- Ensure exclusion constraints ignore rejected/cancelled/completed bookings
 alter table public.bookings
   drop constraint if exists bookings_no_overlap_active;
 
@@ -65,22 +59,7 @@ alter table public.bookings
   )
   where (
     status in ('awaiting_payment', 'pending', 'confirmed')
-    and coalesce(is_demo, false) = false
     and coalesce(is_test, false) = false
-  );
-
--- Keep host RLS update policy aligned with the new 'rejected' status
-drop policy if exists "bookings_update_party_or_admin" on public.bookings;
-create policy "bookings_update_party_or_admin" on public.bookings
-  for update using (
-    traveler_auth_uid = auth.uid()
-    or host_auth_uid = auth.uid()
-    or public.is_admin()
-  )
-  with check (
-    public.is_admin()
-    or (traveler_auth_uid = auth.uid() and status in ('awaiting_payment', 'pending', 'cancelled'))
-    or (host_auth_uid = auth.uid() and status in ('pending', 'confirmed', 'completed', 'rejected', 'cancelled'))
   );
 
 -- 4. Atomic host/admin booking confirmation with row locking, overlap & blocked-date verification
@@ -140,7 +119,6 @@ begin
     from public.bookings
     where listing_id = v_booking.listing_id
       and id <> v_booking.id
-      and coalesce(is_demo, false) = false
       and coalesce(is_test, false) = false
       and status = 'confirmed'
       and check_in < v_booking.check_out

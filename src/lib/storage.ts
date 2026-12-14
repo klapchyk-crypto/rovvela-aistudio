@@ -1,11 +1,9 @@
 import {
-  classifySupabaseError,
   getAccessToken,
   getCurrentAuthUser,
   getSupabaseBrowserClient,
   getSupabaseUrl,
   isSupabaseConfigured,
-  recordSupabaseDiagnosticError,
 } from "./supabase";
 
 export const SUPABASE_BUCKETS = {
@@ -265,15 +263,13 @@ export async function probeSupabaseStorageStatus(force = false): Promise<Supabas
 
     cachedProbe = { available: true, state: "ready", bucket, checkedAt: Date.now() };
     return cachedProbe;
-  } catch (err) {
-    recordSupabaseDiagnosticError("storage:probe", err);
-    const classified = classifySupabaseError(err);
+  } catch {
     cachedProbe = {
       available: false,
       state: "error",
       bucket,
       checkedAt: Date.now(),
-      reason: classified.message,
+      reason: "Не вдалося перевірити статус Supabase Storage через мережеву помилку.",
     };
     return cachedProbe;
   }
@@ -416,9 +412,6 @@ async function bytesToBase64Header(blob: Blob): Promise<string> {
 }
 
 async function verifyUploadWithServer(blob: Blob, mimeType: string, fileName: string): Promise<void> {
-  if (import.meta.env.VITE_STATIC_SPA === "true") {
-    return;
-  }
   try {
     const token = await getAccessToken();
     const headerBase64 = await bytesToBase64Header(blob);
@@ -475,22 +468,11 @@ function mapSupabaseUploadError(err: unknown): PhotoUploadError {
   if (lower.includes("payload too large") || lower.includes("maximum allowed size")) {
     return new PhotoUploadError("file_too_large", "Файл перевищує ліміт 10 МБ у Supabase Storage.");
   }
-  const classified = classifySupabaseError(err);
-  if (
-    classified.category === "invalid_url_path" ||
-    classified.category === "invalid_api_key" ||
-    classified.category === "not_configured"
-  ) {
-    recordSupabaseDiagnosticError("storage:upload", err);
-    return new PhotoUploadError("storage_not_configured", classified.message);
-  }
-  if (classified.category === "timeout") {
-    recordSupabaseDiagnosticError("storage:upload", err);
-    return new PhotoUploadError("timeout", classified.message);
-  }
-  if (classified.category === "offline" || classified.category === "server_unreachable") {
-    recordSupabaseDiagnosticError("storage:upload", err);
-    return new PhotoUploadError("network_error", classified.message);
+  if (lower.includes("network") || lower.includes("failed to fetch")) {
+    return new PhotoUploadError(
+      "network_error",
+      "Мережева помилка під час завантаження у Supabase Storage. Спробуйте ще раз.",
+    );
   }
   return new PhotoUploadError(
     "unknown",

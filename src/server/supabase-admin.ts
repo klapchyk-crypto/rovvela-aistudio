@@ -7,36 +7,15 @@ function isStaleLovableUrl(url: string): boolean {
   return /\.lovable\.cloud(?:\/|$)/i.test(url);
 }
 
-function normalizeServerSupabaseUrl(raw: string | undefined): string {
-  if (!raw) return "";
-  const cleaned = raw
-    .trim()
-    .replace(/^['"`]+|['"`]+$/g, "")
-    .trim();
-  if (!cleaned || isStaleLovableUrl(cleaned)) return "";
-  try {
-    const parsed = new URL(cleaned);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
-    if (!parsed.hostname || isStaleLovableUrl(parsed.hostname)) return "";
-    return parsed.origin;
-  } catch {
-    return "";
-  }
-}
-
-function normalizeServerKey(raw: string | undefined): string {
-  if (!raw) return "";
-  return raw
-    .trim()
-    .replace(/^['"`]+|['"`]+$/g, "")
-    .trim();
-}
-
 export function getSupabaseServerUrl(): string {
-  const viteUrl = normalizeServerSupabaseUrl(process.env["VITE_SUPABASE_URL"]);
-  if (viteUrl) return viteUrl;
-  const srvUrl = normalizeServerSupabaseUrl(process.env["SUPABASE_URL"]);
-  if (srvUrl) return srvUrl;
+  const viteUrl = process.env["VITE_SUPABASE_URL"]?.trim().replace(/\/+$/, "") || "";
+  const srvUrl = process.env["SUPABASE_URL"]?.trim().replace(/\/+$/, "") || "";
+  if (viteUrl && /^https?:\/\//i.test(viteUrl) && !isStaleLovableUrl(viteUrl)) {
+    return viteUrl;
+  }
+  if (srvUrl && /^https?:\/\//i.test(srvUrl) && !isStaleLovableUrl(srvUrl)) {
+    return srvUrl;
+  }
   return "";
 }
 
@@ -45,12 +24,11 @@ export function getPublicSupabaseRuntimeConfig(): {
   supabasePublishableKey: string;
 } {
   const supabaseUrl = getSupabaseServerUrl();
-  const viteKey = normalizeServerKey(process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]);
-  const viteAnon = normalizeServerKey(process.env["VITE_SUPABASE_ANON_KEY"]);
-  const srvKey = normalizeServerKey(process.env["SUPABASE_PUBLISHABLE_KEY"]);
-  // Only expose publishable/anon key (NEVER service_role or sb_secret_* or DB URL)
-  const candidate = viteKey || viteAnon || srvKey;
-  const supabasePublishableKey = /^sb_secret_/i.test(candidate) ? "" : candidate;
+  const viteKey = process.env["VITE_SUPABASE_PUBLISHABLE_KEY"]?.trim() || "";
+  const viteAnon = process.env["VITE_SUPABASE_ANON_KEY"]?.trim() || "";
+  const srvKey = process.env["SUPABASE_PUBLISHABLE_KEY"]?.trim() || "";
+  // Only expose publishable/anon key (NEVER service_role or DB URL)
+  const supabasePublishableKey = viteKey || viteAnon || srvKey;
   return { supabaseUrl, supabasePublishableKey };
 }
 

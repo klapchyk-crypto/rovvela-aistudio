@@ -5,7 +5,6 @@ import {
   calcRefundQuote,
   DEFAULT_COMMISSION_PCT,
   DEFAULT_PROVIDER_FEE_PCT,
-  resolveEffectiveCommissionPct,
   validatePayoutRequisites,
 } from "../modules/shared/pricing";
 import type { Cancellation, Currency, SeasonalPrice } from "../modules/shared/types";
@@ -63,6 +62,37 @@ async function syncBookingPaymentConfirmedInSupabase(order: PaymentOrderRecord |
     }
   } catch {
     // Non-blocking sync: payment webhook ack must still succeed
+  }
+}
+
+async function mirrorPaymentOrderToPg(order: PaymentOrderRecord, travelerUid?: string | null): Promise<void> {
+  const sql = getPgAdmin();
+  if (!sql) return;
+  try {
+    await sql`
+      insert into public.payments (
+        id, order_id, idempotency_key, booking_id, listing_id, host_id,
+        traveler_auth_uid, payment_type, amount, commission_pct, commission_amount,
+        provider_fee_pct, provider_fee, host_amount, net_platform_revenue,
+        currency, provider, mode, status, party, webhook_verified, is_test
+      )
+      values (
+        ${order.orderId}, ${order.orderId}, ${order.idempotencyKey}, ${order.bookingId},
+        ${order.listingId || null}, ${order.hostId || null},
+        ${travelerUid ?? null}::uuid, ${"payment"}, ${order.amount},
+        ${order.commissionPct ?? null}, ${order.commission},
+        ${order.providerFeePct ?? null}, ${order.providerFee ?? 0},
+        ${order.hostAmount}, ${order.netPlatformRevenue ?? order.commission},
+        ${order.currency}, ${order.provider}, ${order.isTest ? "test" : order.mode},
+        ${order.status}, ${order.travelerName}, ${order.webhookVerified}, ${Boolean(order.isTest)}
+      )
+      on conflict (order_id) do update set
+        status = excluded.status,
+        webhook_verified = excluded.webhook_verified,
+        updated_at = now()
+    `;
+  } catch {
+    // Best-effort DB mirror (e.g. if booking wasn't yet written or unit test booking ID)
   }
 }
 
@@ -303,6 +333,156 @@ export function detectImageMagicBytes(
   return null;
 }
 
+function buildProviderPayload(
+  order: PaymentOrderRecord,
+  origin: string,
+): Record<string, string> | undefined {
+  const cleanOrigin = origin.replace(/\/+$/, "");
+
+  if (
+    order.provider === "liqpay" &&
+    process.env["LIQPAY_PUBLIC_KEY"]?.trim() &&
+    process.env["LIQPAY_PRIVATE_KEY"]?.trim()
+  ) {
+    const payload = {
+      public_key: process.env["LIQPAY_PUBLIC_KEY"].trim(),
+      version: "3",
+      action: "pay",
+      amount: order.amount,
+      currency: order.currency,
+      description: `Бронювання ${order.bookingId} — ${order.listingTitle}`,
+      order_id: order.orderId,
+      result_url: `${cleanOrigin}/pay/${order.orderId}`,
+      server_url: `${cleanOrigin}/api/webhooks/payments?provider=liqpay`,
+      ...(order.mode === "test" ? { sandbox: 1 } : {}),
+    };
+    const data = Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+    const signature = signLiqPayData(data, process.env["LIQPAY_PRIVATE_KEY"].trim());
+    return {
+      gatewayUrl: "https://www.liqpay.ua/api/3/checkout",
+      data,
+      signature,
+    };
+  }
+
+  if (
+    order.provider === "wayforpay" &&
+    process.env["WAYFORPAY_MERCHANT_ACCOUNT"]?.trim() &&
+    process.env["WAYFORPAY_SECRET_KEY"]?.trim()
+  ) {
+    const merchantAccount = process.env["WAYFORPAY_MERCHANT_ACCOUNT"].trim();
+    const secretKey = process.env["WAYFORPAY_SECRET_KEY"].trim();
+    const merchantDomainName =
+      process.env["WAYFORPAY_MERCHANT_DOMAIN"]?.trim() || new URL(cleanOrigin).hostname;
+    const orderDate = String(Math.floor(Date.now() / 1000));
+    const amountStr = String(order.amount);
+    const productName = `ROVVELA Booking ${order.bookingId} — ${order.listingTitle}`.slice(0, 100);
+    const productCount = "1";
+    const productPrice = amountStr;
+
+    // Official WayForPay Purchase HMAC-MD5 signature string:
+    // merchantAccount;merchantDomainName;orderReference;orderDate;amount;currency;productName;productCount;productPrice
+    const merchantSignature = signWayForPayFields(
+      [
+        merchantAccount,
+        merchantDomainName,
+        order.orderId,
+        orderDate,
+        amountStr,
+        order.currency,
+        productName,
+        productCount,
+        productPrice,
+      ],
+      secretKey,
+    );
+
+    return {
+      gatewayUrl: "https://secure.wayforpay.com/pay",
+      merchantAccount,
+      merchantAuthType: "SimpleSignature",
+      merchantDomainName,
+      merchantTransactionSecureType: "AUTO",
+      apiVersion: "1",
+      language: "UA",
+      orderReference: order.orderId,
+      orderDate,
+      amount: amountStr,
+      currency: order.currency,
+      "productName[]": productName,
+      "productCount[]": productCount,
+      "productPrice[]": productPrice,
+      returnUrl: `${cleanOrigin}/pay/${order.orderId}`,
+      serviceUrl: `${cleanOrigin}/api/webhooks/payments?provider=wayforpay`,
+      merchantSignature,
+    };
+  }
+
+  return undefined;
+}
+
+async function tryCreateWayForPayInvoiceUrl(
+  order: PaymentOrderRecord,
+  origin: string,
+): Promise<string | undefined> {
+  if (order.provider !== "wayforpay") return undefined;
+  const merchantAccount = process.env["WAYFORPAY_MERCHANT_ACCOUNT"]?.trim();
+  const secretKey = process.env["WAYFORPAY_SECRET_KEY"]?.trim();
+  if (!merchantAccount || !secretKey) return undefined;
+
+  const cleanOrigin = origin.replace(/\/+$/, "");
+  const merchantDomainName =
+    process.env["WAYFORPAY_MERCHANT_DOMAIN"]?.trim() || new URL(cleanOrigin).hostname;
+  const orderDate = Math.floor(Date.now() / 1000);
+  const productName = `ROVVELA Booking ${order.bookingId} — ${order.listingTitle}`.slice(0, 100);
+  const merchantSignature = signWayForPayFields(
+    [
+      merchantAccount,
+      merchantDomainName,
+      order.orderId,
+      orderDate,
+      order.amount,
+      order.currency,
+      productName,
+      1,
+      order.amount,
+    ],
+    secretKey,
+  );
+
+  try {
+    const res = await fetch("https://api.wayforpay.com/api", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        transactionType: "CREATE_INVOICE",
+        merchantAccount,
+        merchantDomainName,
+        merchantSignature,
+        apiVersion: 1,
+        language: "UA",
+        serviceUrl: `${cleanOrigin}/api/webhooks/payments?provider=wayforpay`,
+        orderReference: order.orderId,
+        orderDate,
+        amount: order.amount,
+        currency: order.currency,
+        productName: [productName],
+        productPrice: [order.amount],
+        productCount: [1],
+        clientEmail: order.travelerEmail || undefined,
+      }),
+    });
+    if (!res.ok) return undefined;
+    const data = (await res.json()) as { invoiceUrl?: string; reasonCode?: number };
+    if (typeof data.invoiceUrl === "string" && data.invoiceUrl.startsWith("https://")) {
+      return data.invoiceUrl;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function buildSandboxTokens(order: PaymentOrderRecord) {
   // Never emit sandbox self-signed shortcut tokens when an external gateway (WayForPay/LiqPay) is active!
   if (order.provider !== "test_sandbox" || order.mode !== "test" || order.status !== "pending") {
@@ -493,19 +673,34 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
   if (path === "/api/system/integrations" && method === "GET") {
     const cfg = getEnvConfig(url.origin);
     const modeFlags = await getPlatformModeFlags();
-    const notice =
-      "Оплата проживання на ROVVELA здійснюється безпосередньо власнику при заселенні або за взаємною домовленістю. Онлайн-оплата проживання вимкнена (livePaymentsEnabled = false). Дохід ROVVELA формується за рахунок комісії власників за фактично завершені проживання.";
+    const liveChargesActive =
+      cfg.activeProvider !== "test_sandbox" &&
+      cfg.paymentMode === "live" &&
+      modeFlags.livePaymentsEnabled;
+
+    let notice: string;
+    if (cfg.activeProvider === "wayforpay" && liveChargesActive) {
+      notice = "Підключено комерційний шлюз WebFP (WayForPay LIVE). Реальні списання увімкнено адміністратором.";
+    } else if (cfg.activeProvider === "wayforpay") {
+      notice =
+        "Підключено WebFP (WayForPay) у безпечному тестовому режимі. Реальні списання вимкнено; перевіряються HMAC-MD5 підписи форми/інвойсу, serviceUrl-вебхука, CHECK_STATUS та REFUND.";
+    } else if (cfg.activeProvider === "liqpay") {
+      notice = `Підключено шлюз LiqPay (${liveChargesActive ? "LIVE" : "TEST"}).`;
+    } else if (cfg.requestedProvider === "wayforpay" && !cfg.hasWayForPay) {
+      notice =
+        "Вибрано PAYMENT_PROVIDER=wayforpay (WebFP), але не задано WAYFORPAY_MERCHANT_ACCOUNT та WAYFORPAY_SECRET_KEY. Задіяно ROVVELA Sandbox (тестовий режим) з постійним атомарним сховищем.";
+    } else {
+      notice =
+        "Реальні списання вимкнено. Оплати працюють у безпечному тестовому режимі (ROVVELA Sandbox) із постійним серверним сховищем та HMAC-перевіркою вебхуків.";
+    }
 
     return json({
       ...cfg,
-      defaultProviderFeePct: 0,
       dbAdminConfigured: isPgAdminConfigured() || isSupabaseServerConfigured(),
       showDemoListings: modeFlags.showDemoListings,
       testModeEnabled: modeFlags.testModeEnabled,
-      livePaymentsEnabled: false,
-      liveChargesActive: false,
-      stayPaymentModel: "direct_to_owner" as const,
-      hostCommissionOnlinePayEnabled: false,
+      livePaymentsEnabled: modeFlags.livePaymentsEnabled,
+      liveChargesActive,
       notice,
     });
   }
@@ -599,10 +794,6 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         to: string;
         guests: number;
         commissionPct?: number;
-        listingCommissionPct?: number | null;
-        hostCommissionPct?: number | null;
-        categoryCommissionPct?: number | null;
-        globalCommissionPct?: number | null;
         providerFeePct?: number;
         cancellation?: Cancellation;
         currency?: Currency;
@@ -610,20 +801,10 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
       if (!body.from || !body.to || typeof body.price !== "number" || body.price <= 0) {
         return json({ error: "Некоректні параметри для розрахунку вартості" }, 400);
       }
-      const resolvedRate =
-        typeof body.listingCommissionPct === "number"
-          ? body.listingCommissionPct
-          : typeof body.hostCommissionPct === "number"
-            ? body.hostCommissionPct
-            : typeof body.categoryCommissionPct === "number"
-              ? body.categoryCommissionPct
-              : typeof body.globalCommissionPct === "number"
-                ? body.globalCommissionPct
-                : Number(body.commissionPct ?? DEFAULT_COMMISSION_PCT);
-      const commissionPct = Math.min(50, Math.max(0, resolvedRate));
+      const commissionPct = Math.min(50, Math.max(0, Number(body.commissionPct ?? DEFAULT_COMMISSION_PCT)));
       const providerFeePct = Math.min(
         15,
-        Math.max(0, Number(body.providerFeePct ?? 0)),
+        Math.max(0, Number(body.providerFeePct ?? getDefaultProviderFeePct())),
       );
       const breakdown = calcPrice(
         {
@@ -648,7 +829,6 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
       );
       return json({
         verifiedByServer: true,
-        stayPaymentModel: "direct_to_owner",
         currency: body.currency ?? "UAH",
         ...breakdown,
         refundPreview,
@@ -659,28 +839,206 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
   }
 
   if (path === "/api/payments/create" && method === "POST") {
-    return json(
-      {
-        error:
-          "Онлайн-оплата проживання вимкнена. На ROVVELA оплата проживання здійснюється безпосередньо власнику при заселенні.",
-        code: "STAY_ONLINE_PAYMENTS_DISABLED",
-        stayPaymentModel: "direct_to_owner",
-        livePaymentsEnabled: false,
-      },
-      410,
-    );
+    try {
+      const body = (await request.json()) as {
+        bookingId: string;
+        listingId: string;
+        listingTitle: string;
+        listingCategory?: string;
+        hostId?: string;
+        hostUid?: string;
+        travelerName?: string;
+        travelerEmail?: string;
+        price: number;
+        seasonal?: SeasonalPrice[];
+        includedGuests?: number;
+        extraGuestFee?: number;
+        from: string;
+        to: string;
+        guests: number;
+        commissionPct?: number;
+        providerFeePct?: number;
+        currency?: Currency;
+        idempotencyKey?: string;
+        isTest?: boolean;
+      };
+
+      if (!body.bookingId || !body.listingId || !body.from || !body.to || !body.price) {
+        return json({ error: "Відсутні обов'язкові параметри бронювання" }, 400);
+      }
+
+      const safeCurrency: Currency =
+        body.currency === "EUR" || body.currency === "USD" ? body.currency : "UAH";
+      const commissionPct = Math.min(50, Math.max(0, Number(body.commissionPct ?? DEFAULT_COMMISSION_PCT)));
+      const providerFeePct = Math.min(
+        15,
+        Math.max(0, Number(body.providerFeePct ?? getDefaultProviderFeePct())),
+      );
+      const calc = calcPrice(
+        {
+          price: body.price,
+          seasonal: Array.isArray(body.seasonal) ? body.seasonal : [],
+          includedGuests: Math.max(1, Number(body.includedGuests ?? 2)),
+          extraGuestFee: Math.max(0, Number(body.extraGuestFee ?? 0)),
+        },
+        body.from,
+        body.to,
+        Math.max(1, Number(body.guests ?? 1)),
+        commissionPct,
+        providerFeePct,
+      );
+
+      if (calc.nights <= 0 || calc.total <= 0) {
+        return json({ error: "Некоректна сума замовлення" }, 400);
+      }
+
+      const origin = process.env["APP_URL"]?.trim() || url.origin;
+      const cfg = getEnvConfig(origin);
+      const pg = getPgAdmin();
+
+      let isTestOrder = Boolean(body.isTest);
+      let livePaymentsEnabled = false;
+      let verifiedCallerUid: string | null = null;
+
+      if (pg) {
+        const modeFlags = await getPlatformModeFlags();
+        livePaymentsEnabled = modeFlags.livePaymentsEnabled;
+
+        const [listingRow] = await pg<
+          Array<{ status: string; is_demo: boolean; is_test: boolean }>
+        >`
+          select status, is_demo, is_test
+          from public.listings
+          where id = ${body.listingId}
+          limit 1
+        `;
+        const [bookingRow] = await pg<Array<{ is_test: boolean }>>`
+          select is_test
+          from public.bookings
+          where id = ${body.bookingId}
+          limit 1
+        `;
+
+        const isDemoListing = Boolean(listingRow && (listingRow.is_demo || listingRow.status === "demo"));
+        const isTestListing = Boolean(listingRow?.is_test);
+        const isTestBooking = Boolean(bookingRow?.is_test);
+
+        if (isDemoListing || isTestListing || isTestBooking || body.isTest) {
+          const caller = await verifyBearerAuth(request);
+          const allowedTester = Boolean(caller && (caller.isAdmin || caller.isTester));
+          if (!modeFlags.testModeEnabled || !allowedTester) {
+            return json(
+              {
+                error: isDemoListing
+                  ? "Демонстраційні оголошення доступні лише для перегляду. Бронювання та оплата вимкнені."
+                  : "Тестові оплати (TEST MODE) доступні лише адміністратору та дозволеним тестувальникам.",
+              },
+              403,
+            );
+          }
+          verifiedCallerUid = caller!.uid;
+          isTestOrder = true;
+        }
+      }
+
+      // Enforce safe payment mode:
+      // 1. TEST orders ALWAYS use server-side ROVVELA Sandbox (never charge a real card).
+      // 2. LIVE orders NEVER run in live charge mode unless admin explicitly enabled live_payments_enabled in DB
+      //    (when DB is connected). Unit tests without DB preserve cfg.activeProvider/cfg.paymentMode behavior.
+      const effectiveProvider: ConfiguredPaymentProvider = isTestOrder
+        ? "test_sandbox"
+        : pg && cfg.paymentMode === "live" && !livePaymentsEnabled
+          ? "test_sandbox"
+          : cfg.activeProvider;
+      const effectiveMode: "test" | "live" = isTestOrder
+        ? "test"
+        : pg && cfg.paymentMode === "live" && !livePaymentsEnabled
+          ? "test"
+          : cfg.paymentMode;
+
+      const idempotencyKey = body.idempotencyKey?.trim() || `pay:${body.bookingId}`;
+
+      const { order, idempotentHit, alreadyPaid } = await store.createOrderAtomic(
+        idempotencyKey,
+        () => {
+          const uniqueSuffix = `${Date.now().toString(36).toUpperCase()}${randomBytes(2).toString("hex").toUpperCase()}`;
+          const orderPrefix = isTestOrder ? "TEST-ORD" : "ORD";
+          const orderId = `${orderPrefix}-${body.bookingId}-${uniqueSuffix}`;
+          const nowIso = new Date().toISOString();
+          const fresh: PaymentOrderRecord = {
+            orderId,
+            idempotencyKey,
+            bookingId: body.bookingId,
+            listingId: body.listingId,
+            listingTitle: body.listingTitle || "Об'єкт ROVVELA",
+            ...(body.listingCategory ? { listingCategory: body.listingCategory } : {}),
+            ...(body.hostId ? { hostId: body.hostId } : {}),
+            ...(body.hostUid ? { hostUid: body.hostUid } : {}),
+            travelerName: body.travelerName || "Мандрівник",
+            travelerEmail: body.travelerEmail || "",
+            amount: calc.total,
+            commissionPct: calc.commissionPct,
+            commission: calc.commission,
+            providerFeePct: calc.providerFeePct,
+            providerFee: calc.providerFee,
+            netPlatformRevenue: calc.netPlatformRevenue,
+            hostAmount: calc.payout,
+            currency: safeCurrency,
+            provider: effectiveProvider,
+            mode: effectiveMode,
+            status: "pending",
+            createdAt: nowIso,
+            updatedAt: nowIso,
+            checkoutUrl: `/pay/${orderId}`,
+            webhookVerified: false,
+            ...(isTestOrder ? { isTest: true } : {}),
+          };
+          const providerPayload = buildProviderPayload(fresh, origin);
+          if (providerPayload) {
+            fresh.providerPayload = providerPayload;
+          }
+          return fresh;
+        },
+      );
+
+      if (alreadyPaid) {
+        return json(
+          {
+            error: "Бронювання вже оплачено — повторне списання заблоковано",
+            alreadyPaid: true,
+            order,
+          },
+          409,
+        );
+      }
+
+      if (!idempotentHit && pg) {
+        await mirrorPaymentOrderToPg(order, verifiedCallerUid);
+      }
+
+      let finalOrder = order;
+      if (!idempotentHit && cfg.wayforpayUseInvoiceApi && order.provider === "wayforpay") {
+        const invoiceUrl = await tryCreateWayForPayInvoiceUrl(order, origin);
+        if (invoiceUrl) {
+          finalOrder = (await store.updateOrderStatusAtomic(order.orderId, { invoiceUrl })) ?? order;
+        }
+      }
+
+      return json(
+        {
+          order: finalOrder,
+          idempotentHit,
+          ...buildSandboxTokens(finalOrder),
+        },
+        idempotentHit ? 200 : 201,
+      );
+    } catch {
+      return json({ error: "Помилка створення платіжної сесії" }, 400);
+    }
   }
 
   if (path.startsWith("/api/payments/status/") && method === "GET") {
-    let orderId = "";
-    try {
-      orderId = decodeURIComponent(path.slice("/api/payments/status/".length)).trim();
-    } catch {
-      return json({ error: "Некоректний ідентифікатор замовлення" }, 400);
-    }
-    if (!orderId || orderId.length > 128 || /[\r\n\0]/.test(orderId)) {
-      return json({ error: "Некоректний ідентифікатор замовлення" }, 400);
-    }
+    const orderId = decodeURIComponent(path.slice("/api/payments/status/".length));
     const order = await store.getOrder(orderId);
     if (!order) {
       return json({ error: "Платіжне замовлення не знайдено" }, 404);
@@ -1282,21 +1640,7 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         });
       }
 
-      const payoutUrlRaw = process.env["PAYOUT_API_URL"]!;
-      let payoutUrlObj: URL;
-      try {
-        payoutUrlObj = new URL(payoutUrlRaw);
-      } catch {
-        return json({ error: "Некоректний формат PAYOUT_API_URL на сервері" }, 500);
-      }
-      if (
-        payoutUrlObj.protocol !== "https:" ||
-        /^(169\.254\.|127\.|10\.|192\.168\.|localhost$)/i.test(payoutUrlObj.hostname)
-      ) {
-        return json({ error: "PAYOUT_API_URL має використовувати безпечний HTTPS-адрес" }, 500);
-      }
-
-      const resp = await fetch(payoutUrlObj.toString(), {
+      const resp = await fetch(process.env["PAYOUT_API_URL"]!, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -1366,45 +1710,21 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         text: string;
         event: string;
       };
-      const cleanSubject = String(body.subject ?? "")
-        .replace(/[\r\n]+/g, " ")
-        .trim()
-        .slice(0, 200);
-      const cleanText = String(body.text ?? "").trim().slice(0, 4000);
-      const cleanEvent = String(body.event ?? "notification")
-        .replace(/[^a-zA-Z0-9_.:-]/g, "")
-        .slice(0, 80);
-      if (!cleanSubject || !cleanText) {
+      if (!body.subject || !body.text) {
         return json({ error: "Потрібні тема та текст повідомлення" }, 400);
       }
 
       const resendKey = process.env["RESEND_API_KEY"]?.trim();
       const webhookUrl = process.env["EMAIL_WEBHOOK_URL"]?.trim();
       const fromAddress = process.env["EMAIL_FROM"]?.trim() || SITE_EMAILS.defaultFrom;
-      const cleanTo = String(body.to ?? "").replace(/[\r\n]+/g, "").trim();
-      const isValidEmail = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanTo) && cleanTo.length <= 254;
 
-      if (!cleanTo || !isValidEmail) {
+      if (!body.to || !body.to.includes("@")) {
         return json({
           delivered: false,
           emailStatus: "not_applicable",
           provider: "none",
-          note: "Отримувач не має коректної електронної пошти для надсилання.",
+          note: "Отримувач не має електронної пошти для надсилання.",
         });
-      }
-
-      // Prevent open email-relay abuse when a live mail provider is configured:
-      // non-admin / non-host callers may only trigger emails to their own verified email address.
-      if (
-        (resendKey || webhookUrl) &&
-        !caller.isAdmin &&
-        !caller.canHost &&
-        caller.email.toLowerCase() !== cleanTo.toLowerCase()
-      ) {
-        return json(
-          { error: "Надсилання листів стороннім отримувачам обмежено політикою безпеки" },
-          403,
-        );
       }
 
       if (resendKey) {
@@ -1416,9 +1736,9 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
           },
           body: JSON.stringify({
             from: fromAddress,
-            to: [cleanTo],
-            subject: cleanSubject,
-            text: cleanText,
+            to: [body.to],
+            subject: body.subject,
+            text: body.text,
           }),
         });
         if (!res.ok) {
@@ -1438,37 +1758,15 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
       }
 
       if (webhookUrl) {
-        let parsedWebhook: URL;
-        try {
-          parsedWebhook = new URL(webhookUrl);
-        } catch {
-          return json({
-            delivered: false,
-            emailStatus: "failed",
-            provider: "webhook",
-            note: "Некоректний EMAIL_WEBHOOK_URL у конфігурації сервера.",
-          });
-        }
-        if (
-          parsedWebhook.protocol !== "https:" ||
-          /^(169\.254\.|127\.|10\.|192\.168\.|localhost$)/i.test(parsedWebhook.hostname)
-        ) {
-          return json({
-            delivered: false,
-            emailStatus: "failed",
-            provider: "webhook",
-            note: "EMAIL_WEBHOOK_URL має вказувати на зовнішній HTTPS-endpoint.",
-          });
-        }
-        const res = await fetch(parsedWebhook.toString(), {
+        const res = await fetch(webhookUrl, {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             from: fromAddress,
-            to: cleanTo,
-            subject: cleanSubject,
-            text: cleanText,
-            event: cleanEvent,
+            to: body.to,
+            subject: body.subject,
+            text: body.text,
+            event: body.event,
           }),
         });
         if (!res.ok) {
@@ -1607,12 +1905,12 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         testModeEnabled?: boolean;
         livePaymentsEnabled?: boolean;
       };
-      if (body.livePaymentsEnabled === true) {
+      const cfg = getEnvConfig(url.origin);
+      if (body.livePaymentsEnabled === true && !cfg.hasWayForPay && !cfg.hasLiqPay) {
         return json(
           {
             error:
-              "Онлайн-оплата проживання вимкнена бізнес-моделлю ROVVELA (оплата безпосередньо власнику при заселенні).",
-            code: "STAY_ONLINE_PAYMENTS_DISABLED",
+              "Неможливо увімкнути реальні списання: не налаштовано ключі платіжного провайдера WebFP (WayForPay) або LiqPay.",
           },
           400,
         );
@@ -1631,7 +1929,7 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
           set
             show_demo_listings = coalesce(${body.showDemoListings ?? null}::boolean, show_demo_listings),
             test_mode_enabled = coalesce(${body.testModeEnabled ?? null}::boolean, test_mode_enabled),
-            live_payments_enabled = false,
+            live_payments_enabled = coalesce(${body.livePaymentsEnabled ?? null}::boolean, live_payments_enabled),
             updated_at = now()
           where id = ${"platform"}
           returning show_demo_listings, test_mode_enabled, live_payments_enabled
@@ -1643,7 +1941,7 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
             ${caller.uid},
             ${caller.uid}::uuid,
             ${caller.email || "Адміністратор"},
-            ${"Оновлено режими платформи (DEMO/TEST; онлайн-оплата проживання вимкнена)"},
+            ${"Оновлено режими платформи (DEMO/TEST/LIVE)"},
             ${"platform_settings"},
             ${"platform"},
             ${"success"}
@@ -1653,7 +1951,7 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
           ok: true,
           showDemoListings: updated?.show_demo_listings !== false,
           testModeEnabled: updated?.test_mode_enabled !== false,
-          livePaymentsEnabled: false,
+          livePaymentsEnabled: updated?.live_payments_enabled === true,
         });
       }
 
@@ -1661,7 +1959,7 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
         ok: true,
         showDemoListings: body.showDemoListings ?? true,
         testModeEnabled: body.testModeEnabled ?? true,
-        livePaymentsEnabled: false,
+        livePaymentsEnabled: body.livePaymentsEnabled ?? false,
         localOnly: true,
       });
     } catch {
@@ -1751,136 +2049,6 @@ export async function handleCommercialApi(request: Request): Promise<Response> {
       email: caller.email,
       role: "admin",
     });
-  }
-
-  if (path === "/api/commissions/calculate" && method === "POST") {
-    try {
-      const body = (await request.json()) as {
-        total?: number;
-        listingCommissionPct?: number | null;
-        hostCommissionPct?: number | null;
-        categoryCommissionPct?: number | null;
-        globalCommissionPct?: number | null;
-      };
-      const total = Number(body.total ?? 0);
-      if (!Number.isFinite(total) || total <= 0) {
-        return json({ error: "Некоректна сума бронювання для розрахунку комісії" }, 400);
-      }
-      const priorityApplied: "listing" | "host" | "category" | "global" | "default" =
-        typeof body.listingCommissionPct === "number"
-          ? "listing"
-          : typeof body.hostCommissionPct === "number"
-            ? "host"
-            : typeof body.categoryCommissionPct === "number"
-              ? "category"
-              : typeof body.globalCommissionPct === "number"
-                ? "global"
-                : "default";
-
-      const commissionPct = resolveEffectiveCommissionPct(
-        {
-          commissionPct:
-            typeof body.globalCommissionPct === "number"
-              ? body.globalCommissionPct
-              : DEFAULT_COMMISSION_PCT,
-          ...(typeof body.categoryCommissionPct === "number"
-            ? { categoryCommissions: { house: body.categoryCommissionPct } }
-            : {}),
-        },
-        {
-          category: "house",
-          ...(typeof body.listingCommissionPct === "number"
-            ? { commissionOverridePct: body.listingCommissionPct }
-            : {}),
-        },
-        typeof body.hostCommissionPct === "number"
-          ? { commissionOverridePct: body.hostCommissionPct }
-          : null,
-      );
-      const commissionAmount = Math.round((total * commissionPct) / 100);
-      const hostNetEstimate = Math.max(0, Math.round(total) - commissionAmount);
-
-      return json({
-        verifiedByServer: true,
-        total: Math.round(total),
-        commissionPct,
-        commissionAmount,
-        hostNetEstimate,
-        priorityApplied,
-      });
-    } catch {
-      return json({ error: "Невірний JSON у запиті розрахунку комісії" }, 400);
-    }
-  }
-
-  if (path === "/api/automation/run" && method === "POST") {
-    const authHeader = request.headers.get("authorization") ?? "";
-    const cronHeader = request.headers.get("x-cron-secret")?.trim() ?? "";
-    const cronSecret = process.env["CRON_SECRET"]?.trim();
-    let authorizedByCron = false;
-    const providedCron =
-      cronHeader ||
-      (authHeader.toLowerCase().startsWith("bearer ") ? authHeader.slice(7).trim() : "");
-    if (cronSecret && providedCron) {
-      const a = Buffer.from(providedCron, "utf8");
-      const b = Buffer.from(cronSecret, "utf8");
-      if (a.length === b.length && timingSafeEqual(a, b)) {
-        authorizedByCron = true;
-      }
-    }
-
-    if (!authorizedByCron) {
-      const caller = await verifyBearerAuth(request);
-      if (!caller) {
-        return json({ error: "Потрібна авторизація адміністратора або CRON_SECRET" }, 401);
-      }
-      if (!caller.isAdmin) {
-        return json({ error: "Запуск автоматичної перевірки дозволено лише адміністратору" }, 403);
-      }
-    }
-
-    let referenceDate: string | null = null;
-    try {
-      const text = await request.text();
-      if (text.trim()) {
-        const parsed = JSON.parse(text) as { referenceDate?: string };
-        if (parsed.referenceDate && /^\d{4}-\d{2}-\d{2}$/.test(parsed.referenceDate)) {
-          referenceDate = parsed.referenceDate;
-        }
-      }
-    } catch {
-      return json({ error: "Некоректний JSON у тілі запиту" }, 400);
-    }
-
-    try {
-      if (isSupabaseServerConfigured()) {
-        const sb = getSupabaseAdmin();
-        if (sb) {
-          const { data, error } = await sb.rpc("run_stay_and_commission_automation", {
-            p_reference_date: referenceDate,
-          });
-          if (error) return json({ error: error.message }, 500);
-          return json({ ok: true, mode: "supabase_rpc", result: data });
-        }
-      }
-      const sql = getPgAdmin();
-      if (sql) {
-        const [row] = await sql<Array<{ result: Record<string, unknown> }>>`
-          select public.run_stay_and_commission_automation(${referenceDate}::date) as result
-        `;
-        return json({ ok: true, mode: "postgres_rpc", result: row?.result ?? {} });
-      }
-      return json({
-        ok: true,
-        mode: "local_only",
-        note: "Серверні змінні SUPABASE_SERVICE_ROLE_KEY / DATABASE_URL не налаштовані; використовується локальна перевірка у браузері адміністратора.",
-      });
-    } catch (err) {
-      return json(
-        { error: err instanceof Error ? err.message : "Помилка запуску автоматичної перевірки" },
-        500,
-      );
-    }
   }
 
   return json({ error: `Маршрут ${path} не знайдено` }, 404);

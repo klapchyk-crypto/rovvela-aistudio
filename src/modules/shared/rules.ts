@@ -6,38 +6,31 @@ export interface FormIssue {
   text: string;
 }
 
-/** Everything that still has to be filled before a listing can be published (9-step wizard). */
+/** Everything that still has to be filled before a listing can be sent for review. */
 export function validateForm(form: ListingForm, settings: Settings): FormIssue[] {
   const issues: FormIssue[] = [];
   const add = (step: number, text: string) => issues.push({ step, text });
-  // Step 1: Основна інформація
   if (!form.category) add(1, "Оберіть тип об'єкта");
   const def = form.category ? CATEGORY_MAP[form.category] : null;
-  if (form.title.trim().length < 5) add(1, "Вкажіть назву (щонайменше 5 символів)");
-  if (form.guests < 1) add(1, "Вкажіть кількість гостей");
-  if (def?.fields.includes("bedrooms") && form.bedrooms < 1) add(1, "Вкажіть кількість спалень");
-  // Step 2: Місцезнаходження
-  if (!form.region) add(2, "Оберіть область");
-  if (!form.city.trim()) add(2, "Вкажіть населений пункт");
-  if (!form.address.trim()) add(2, "Вкажіть адресу");
-  if (!form.lat || !form.lng) add(2, "Поставте точку на карті");
-  // Step 3: Фотографії
-  if (form.photos.length < settings.minPhotos)
-    add(3, `Додайте щонайменше ${settings.minPhotos} фото (зараз ${form.photos.length})`);
-  if (form.photos.length > settings.maxPhotos) add(3, `Максимум ${settings.maxPhotos} фото`);
-  // Step 4: Зручності
-  if (form.amenities.length < 1) add(4, "Позначте хоча б одну зручність");
-  // Step 5: Опис
+  if (form.title.trim().length < 5) add(2, "Вкажіть назву (щонайменше 5 символів)");
   if (form.description.trim().length < settings.minDescription)
-    add(5, `Додайте опис (щонайменше ${settings.minDescription} символів)`);
-  // Step 6: Правила проживання
+    add(2, `Додайте опис (щонайменше ${settings.minDescription} символів)`);
+  if (form.guests < 1) add(2, "Вкажіть кількість гостей");
+  if (def?.fields.includes("bedrooms") && form.bedrooms < 1) add(2, "Вкажіть кількість спалень");
+  if (!form.region) add(3, "Оберіть область");
+  if (!form.city.trim()) add(3, "Вкажіть населений пункт");
+  if (!form.address.trim()) add(3, "Вкажіть адресу");
+  if (!form.lat || !form.lng) add(3, "Поставте точку на карті");
+  if (form.photos.length < settings.minPhotos)
+    add(4, `Додайте щонайменше ${settings.minPhotos} фото (зараз ${form.photos.length})`);
+  if (form.photos.length > settings.maxPhotos) add(4, `Максимум ${settings.maxPhotos} фото`);
+  if (form.amenities.length < 1) add(5, "Позначте хоча б одну зручність");
+  if (form.price <= 0) add(6, "Вкажіть ціну");
+  if (form.includedGuests < 1) add(6, "Вкажіть, скільки гостей включено в ціну");
+  if (form.includedGuests > form.guests) add(6, "Гостей у ціні не може бути більше місткості об'єкта");
+  if (form.extraGuestFee < 0 || form.deposit < 0) add(6, "Доплата та застава не можуть бути від'ємними");
   if (form.minNights < 1) add(6, "Мінімальний термін — щонайменше 1 ніч");
   if (!form.checkIn || !form.checkOut) add(6, "Вкажіть час заїзду та виїзду");
-  // Step 7: Ціна
-  if (form.price <= 0) add(7, "Вкажіть ціну");
-  if (form.includedGuests < 1) add(7, "Вкажіть, скільки гостей включено в ціну");
-  if (form.includedGuests > form.guests) add(7, "Гостей у ціні не може бути більше місткості об'єкта");
-  if (form.extraGuestFee < 0 || form.deposit < 0) add(7, "Доплата та застава не можуть бути від'ємними");
   if (form.seasonal.some(s => !s.from || !s.to || s.to < s.from || s.price <= 0))
     add(7, "Перевірте дати та ціни сезонів");
   return issues;
@@ -225,20 +218,14 @@ export function statusAfterSubmit(
   return "published";
 }
 
-/** Returns true when a listing has been soft-deleted or marked deleted and must never be shown. */
-export function isListingDeleted(l: Pick<Listing, "status" | "deletedAt">): boolean {
-  return l.status === "deleted" || Boolean(l.deletedAt);
-}
-
 /** Published and active demo showcase listings of enabled categories and regions are shown to travellers. */
 export function isVisibleToTravelers(
-  l: Pick<Listing, "status" | "category" | "region" | "isDemo" | "isTest" | "deletedAt">,
+  l: Pick<Listing, "status" | "category" | "region" | "isDemo" | "isTest">,
   disabledCategories: string[],
   disabledRegions: string[],
   showDemoListings = true,
   allowTestListings = false,
 ): boolean {
-  if (isListingDeleted(l)) return false;
   if (l.isTest && !allowTestListings) return false;
   const statusVisible =
     l.status === "published" || (l.status === "demo" && showDemoListings);
@@ -260,33 +247,3 @@ export const DECISIONS: Record<
   block: { status: "blocked", action: "Об'єкт заблоковано", label: "Заблокувати", needsReason: true },
   restore: { status: "published", action: "Публікацію відновлено", label: "Відновити публікацію", needsReason: false },
 };
-
-export interface ProfileLookupRowLike {
-  id?: string | null;
-  auth_user_id?: string | null;
-  role?: string | null;
-  status?: string | null;
-}
-
-/**
- * Deterministically selects the authoritative profile row when matching by `auth_user_id` or `id`:
- * active admin rows take priority first, then exact `auth_user_id` match, then `id` match.
- */
-export function pickBestProfileRow<T extends ProfileLookupRowLike>(
-  rows: readonly T[],
-  uid: string,
-): T | null {
-  if (!rows.length) return null;
-  const sorted = [...rows].sort((a, b) => {
-    const aAdmin = a.role === "admin" && a.status !== "blocked" ? 0 : 1;
-    const bAdmin = b.role === "admin" && b.status !== "blocked" ? 0 : 1;
-    if (aAdmin !== bAdmin) return aAdmin - bAdmin;
-    const aUid = a.auth_user_id === uid ? 0 : 1;
-    const bUid = b.auth_user_id === uid ? 0 : 1;
-    if (aUid !== bUid) return aUid - bUid;
-    const aId = a.id === uid ? 0 : 1;
-    const bId = b.id === uid ? 0 : 1;
-    return aId - bId;
-  });
-  return sorted[0] ?? null;
-}

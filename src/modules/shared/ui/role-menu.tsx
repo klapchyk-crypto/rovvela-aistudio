@@ -82,7 +82,7 @@ export function RoleMenu({ compact = false, className }: { compact?: boolean; cl
               <LogIn className="size-4" />
               <span className="flex-1">
                 Увійти через Google
-                <span className="block text-[11px] text-muted-foreground">Швидкий вхід в один клік</span>
+                <span className="block text-[11px] text-muted-foreground">Швидкий вхід через Supabase Auth</span>
               </span>
             </DropdownMenuItem>
           </>

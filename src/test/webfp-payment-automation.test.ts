@@ -4,13 +4,11 @@ import { rm } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createPaymentStore,
-  getPaymentStore,
   handleCommercialApi,
   resetCommercialApiMemoryForTests,
   setPaymentStoreForTests,
   signWayForPayFields,
   verifyWayForPaySignature,
-  type PaymentOrderRecord,
 } from "@/server/commercial-api";
 import { setAuthVerifierForTests } from "@/server/supabase-auth-verify";
 import { bookingIssue } from "@/modules/shared/booking-rules";
@@ -134,56 +132,28 @@ describe("WebFP (WayForPay) Full Payment Automation — 13 Required Scenarios", 
     providerFeePct?: number;
     idempotencyKey?: string;
   }) {
-    const nights = Math.max(
-      1,
-      Math.round((Date.parse(params.to) - Date.parse(params.from)) / 86_400_000),
-    );
-    const amount = params.price * nights;
-    const pct = params.commissionPct ?? 10;
-    const commission = Math.round((amount * pct) / 100);
-    const orderId = `ROV-WFP-${params.bookingId}-${Math.random().toString(36).slice(2, 7)}`;
-    const nowIso = new Date().toISOString();
-    const res = await getPaymentStore().createOrderAtomic(
-      params.idempotencyKey ?? `idem-${params.bookingId}-${Date.now()}`,
-      (): PaymentOrderRecord => ({
-        orderId,
-        idempotencyKey: params.idempotencyKey ?? `idem-${params.bookingId}-${Date.now()}`,
+    return apiJson("/api/payments/create", {
+      method: "POST",
+      headers: authHeader("traveler-token"),
+      body: JSON.stringify({
         bookingId: params.bookingId,
         listingId: params.listingId,
         listingTitle: params.listingTitle,
         hostId: params.hostId ?? "host-1",
-        travelerName: "Мандрівник",
-        travelerEmail: "traveler@example.com",
-        amount,
-        commissionPct: pct,
-        commission,
-        providerFeePct: params.providerFeePct ?? 0,
-        providerFee: 0,
-        netPlatformRevenue: commission,
-        hostAmount: amount - commission,
+        price: params.price,
+        from: params.from,
+        to: params.to,
+        guests: params.guests ?? 2,
         currency: "UAH",
-        provider: "wayforpay",
-        mode: "test",
-        status: "pending",
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        checkoutUrl: `http://localhost:3000/pay/${orderId}`,
-        webhookVerified: false,
-        isTest: true,
+        ...(typeof params.commissionPct === "number"
+          ? { commissionPct: params.commissionPct }
+          : {}),
+        ...(typeof params.providerFeePct === "number"
+          ? { providerFeePct: params.providerFeePct }
+          : {}),
+        ...(params.idempotencyKey ? { idempotencyKey: params.idempotencyKey } : {}),
       }),
-    );
-    if (res.alreadyPaid) {
-      return {
-        status: 409,
-        data: { alreadyPaid: true, order: res.order } as JsonMap,
-        headers: new Headers(),
-      };
-    }
-    return {
-      status: res.idempotentHit ? 200 : 201,
-      data: { order: res.order, idempotentHit: res.idempotentHit } as JsonMap,
-      headers: new Headers(),
-    };
+    });
   }
 
   beforeEach(async () => {
@@ -242,20 +212,11 @@ describe("WebFP (WayForPay) Full Payment Automation — 13 Required Scenarios", 
     const from = addDays(toISODate(new Date()), 40);
     const to = addDays(toISODate(new Date()), 42);
 
-    // Online stay payment creation endpoint must stay disabled (HTTP 410)
-    const blockedOnline = await apiJson("/api/payments/create", {
-      method: "POST",
-      headers: authHeader("traveler-token"),
-      body: JSON.stringify({ bookingId: "BK-DISABLED", price: listing.price }),
-    });
-    expect(blockedOnline.status).toBe(410);
-    expect(blockedOnline.data["code"]).toBe("STAY_ONLINE_PAYMENTS_DISABLED");
-
     const bookingId = createBooking(listing.id, from, to, 2, {
-      initialStatus: "pending",
+      initialStatus: "awaiting_payment",
     });
     const booking = getState().bookings.find((b) => b.id === bookingId)!;
-    expect(booking.status).toBe("pending");
+    expect(booking.status).toBe("awaiting_payment");
     expect(booking.paymentStatus).toBe("unpaid");
 
     const createRes = await createServerOrder({
@@ -350,7 +311,7 @@ describe("WebFP (WayForPay) Full Payment Automation — 13 Required Scenarios", 
     const to = addDays(toISODate(new Date()), 47);
 
     const bookingId = createBooking(listing.id, from, to, 2, {
-      initialStatus: "pending",
+      initialStatus: "awaiting_payment",
     });
 
     const createRes = await createServerOrder({
@@ -390,8 +351,8 @@ describe("WebFP (WayForPay) Full Payment Automation — 13 Required Scenarios", 
     const order = statusRes.data["order"] as JsonMap;
     expect(order["status"]).toBe("failed");
 
-    // pending legacy booking does NOT block dates for other bookings
-    expect(getState().bookings.find((b) => b.id === bookingId)?.status).toBe("pending");
+    // awaiting_payment booking does NOT block dates for other bookings
+    expect(getState().bookings.find((b) => b.id === bookingId)?.status).toBe("awaiting_payment");
     expect(bookingIssue(listing, getState().bookings, from, to, 2)).toBe("");
   });
 
@@ -462,7 +423,7 @@ describe("WebFP (WayForPay) Full Payment Automation — 13 Required Scenarios", 
     const to = addDays(toISODate(new Date()), 57);
 
     const bookingId = createBooking(listing.id, from, to, 2, {
-      initialStatus: "pending",
+      initialStatus: "awaiting_payment",
     });
 
     const createRes = await createServerOrder({
@@ -502,7 +463,7 @@ describe("WebFP (WayForPay) Full Payment Automation — 13 Required Scenarios", 
     const order = checkRes.data["order"] as JsonMap;
     expect(order["status"]).toBe("pending");
     expect(order["webhookVerified"]).toBe(false);
-    expect(getState().bookings.find((b) => b.id === bookingId)?.status).toBe("pending");
+    expect(getState().bookings.find((b) => b.id === bookingId)?.status).toBe("awaiting_payment");
   });
 
   // 5. Retry payment after failure succeeds with fresh orderReference; retry on already-paid returns 409
@@ -936,7 +897,7 @@ describe("WebFP (WayForPay) Full Payment Automation — 13 Required Scenarios", 
   it("11. calculates commissions accurately across default 10%, global, category, and listing overrides + net platform result", () => {
     const baseSettings = getState().settings;
     expect(baseSettings.commissionPct).toBe(10);
-    expect(resolveProviderFeePct(baseSettings)).toBe(0);
+    expect(resolveProviderFeePct(baseSettings)).toBe(2);
 
     const listing = getState().listings[0]!;
     // Default 10%

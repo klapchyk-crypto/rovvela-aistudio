@@ -1,7 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { lazyRoute } from "@/modules/shared/ui/lazy-route";
-
-const HostSettings = lazyRoute(() => import("@/modules/host/HostPages"), "HostSettings");
+import { HostSettings } from "@/modules/host/HostPages";
 export const Route = createFileRoute("/host/settings")({
   head: () => ({ meta: [
     { title: "Налаштування — ROVVELA HOST" },

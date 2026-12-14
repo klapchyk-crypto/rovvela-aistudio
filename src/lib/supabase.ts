@@ -57,183 +57,20 @@ interface PublicRuntimeSupabaseConfig {
   supabasePublishableKey?: string;
 }
 
-export type SupabaseKeyFormat =
-  | "publishable"
-  | "legacy_jwt"
-  | "other"
-  | "missing"
-  | "rejected_secret";
-
-export type SupabaseErrorCategory =
-  | "not_configured"
-  | "invalid_url_path"
-  | "invalid_api_key"
-  | "timeout"
-  | "offline"
-  | "server_unreachable"
-  | "auth"
-  | "rls"
-  | "rate_limit"
-  | "unknown";
-
-export interface NormalizedSupabaseUrlResult {
-  url: string;
-  valid: boolean;
-  hadPathStripped: boolean;
-  issue: "missing_url" | "stale_lovable_url" | "invalid_protocol" | "invalid_url" | null;
-}
-
-export interface NormalizedSupabaseKeyResult {
-  key: string;
-  valid: boolean;
-  format: SupabaseKeyFormat;
-  issue: "missing_key" | "secret_key_in_browser" | "invalid_key" | null;
-}
-
-export interface SupabaseDiagnosticError {
-  category: SupabaseErrorCategory;
-  message: string;
-  context: string;
-  at: string;
-}
-
-export interface SupabaseDiagnosticsSnapshot {
-  configured: boolean;
-  source: "runtime" | "build" | "none";
-  urlOrigin: string | null;
-  urlHadPathStripped: boolean;
-  urlIssue: NormalizedSupabaseUrlResult["issue"];
-  keyFormat: SupabaseKeyFormat;
-  keyIssue: NormalizedSupabaseKeyResult["issue"];
-  staticSpaMode: boolean;
-  authRedirectUrl: string;
-  lastError: SupabaseDiagnosticError | null;
-}
-
-export interface SupabaseEndpointProbe {
-  ok: boolean;
-  status: number | null;
-  category?: SupabaseErrorCategory;
-  error?: string;
-}
-
-export interface SupabaseHealthCheckResult {
-  ok: boolean;
-  configured: boolean;
-  urlOrigin: string | null;
-  authEndpoint: SupabaseEndpointProbe;
-  restEndpoint: SupabaseEndpointProbe;
-  checkedAt: string;
-  diagnostics: SupabaseDiagnosticsSnapshot;
-}
-
 declare global {
   interface Window {
     __ROVVELA_PUBLIC_CONFIG__?: PublicRuntimeSupabaseConfig;
-    __ROVVELA_SUPABASE_DIAG__?: {
-      getStatus: () => SupabaseDiagnosticsSnapshot;
-      checkHealth: () => Promise<SupabaseHealthCheckResult>;
-    };
   }
 }
 
-const SUPABASE_FETCH_TIMEOUT_MS = 20_000;
-const SUPABASE_PROBE_TIMEOUT_MS = 10_000;
-
-function stripWrappingQuotesAndNoise(raw: string | undefined): string {
-  return String(raw ?? "")
-    .replace(/[\u200B-\u200D\uFEFF]/g, "")
-    .trim()
-    .replace(/^['"`]+|['"`]+$/g, "")
-    .trim();
-}
-
-function isLocalHostname(hostname: string): boolean {
-  const lower = hostname.toLowerCase();
-  return (
-    lower === "localhost" ||
-    lower === "127.0.0.1" ||
-    lower === "::1" ||
-    lower === "[::1]" ||
-    lower === "0.0.0.0" ||
-    lower.endsWith(".localhost")
-  );
-}
-
-/**
- * Strictly normalizes a Supabase project URL to its base origin (e.g. https://<ref>.supabase.co).
- * Automatically strips accidental API suffixes (/rest/v1, /auth/v1, /storage/v1), quotes, and whitespace
- * to prevent Kong Gateway "Invalid path specified in request URL" failures.
- */
-export function normalizePublicSupabaseUrl(raw: string | undefined): NormalizedSupabaseUrlResult {
-  const cleaned = stripWrappingQuotesAndNoise(raw);
-  if (!cleaned) {
-    return { url: "", valid: false, hadPathStripped: false, issue: "missing_url" };
-  }
-  if (/\.lovable\.cloud(?:\/|$)/i.test(cleaned)) {
-    return { url: "", valid: false, hadPathStripped: false, issue: "stale_lovable_url" };
-  }
-  try {
-    const parsed = new URL(cleaned);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return { url: "", valid: false, hadPathStripped: false, issue: "invalid_protocol" };
-    }
-    if (!parsed.hostname) {
-      return { url: "", valid: false, hadPathStripped: false, issue: "invalid_url" };
-    }
-    if (parsed.protocol === "http:" && !isLocalHostname(parsed.hostname)) {
-      return { url: "", valid: false, hadPathStripped: false, issue: "invalid_protocol" };
-    }
-    if (/\.lovable\.cloud$/i.test(parsed.hostname)) {
-      return { url: "", valid: false, hadPathStripped: false, issue: "stale_lovable_url" };
-    }
-    const hadPathStripped =
-      (parsed.pathname !== "" && parsed.pathname !== "/") ||
-      Boolean(parsed.search) ||
-      Boolean(parsed.hash);
-    return {
-      url: parsed.origin,
-      valid: true,
-      hadPathStripped,
-      issue: null,
-    };
-  } catch {
-    return { url: "", valid: false, hadPathStripped: false, issue: "invalid_url" };
-  }
-}
-
-/**
- * Strictly normalizes a browser-safe Supabase public key (publishable or legacy anon JWT).
- * Rejects secret keys (sb_secret_*) so they can never be used in browser requests.
- */
-export function normalizePublicSupabaseKey(raw: string | undefined): NormalizedSupabaseKeyResult {
-  const cleaned = stripWrappingQuotesAndNoise(raw);
-  if (!cleaned) {
-    return { key: "", valid: false, format: "missing", issue: "missing_key" };
-  }
-  if (/^sb_secret_/i.test(cleaned)) {
-    return { key: "", valid: false, format: "rejected_secret", issue: "secret_key_in_browser" };
-  }
-  if (/\s/.test(cleaned) || cleaned.length < 16) {
-    return { key: "", valid: false, format: "other", issue: "invalid_key" };
-  }
-  if (/^sb_publishable_/i.test(cleaned)) {
-    return { key: cleaned, valid: true, format: "publishable", issue: null };
-  }
-  if (/^eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(cleaned)) {
-    return { key: cleaned, valid: true, format: "legacy_jwt", issue: null };
-  }
-  return { key: cleaned, valid: true, format: "other", issue: null };
-}
-
-// Dot notation ensures Vite statically replaces these env vars at build time.
-const IS_STATIC_SPA = import.meta.env.VITE_STATIC_SPA === "true";
-const RAW_BUILD_SUPABASE_URL = import.meta.env.VITE_SUPABASE_URL ?? "";
-const RAW_BUILD_SUPABASE_KEY =
-  import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY ?? import.meta.env.VITE_SUPABASE_ANON_KEY ?? "";
-
-const BUILD_URL_INFO = normalizePublicSupabaseUrl(RAW_BUILD_SUPABASE_URL);
-const BUILD_KEY_INFO = normalizePublicSupabaseKey(RAW_BUILD_SUPABASE_KEY);
+const BUILD_SUPABASE_URL = String(import.meta.env["VITE_SUPABASE_URL"] ?? "")
+  .trim()
+  .replace(/\/+$/, "");
+const BUILD_SUPABASE_PUBLISHABLE_KEY = String(
+  import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"] ??
+    import.meta.env["VITE_SUPABASE_ANON_KEY"] ??
+    "",
+).trim();
 
 let runtimeSupabaseConfig: PublicRuntimeSupabaseConfig | null = null;
 let runtimeFetchPromise: Promise<void> | null = null;
@@ -242,7 +79,6 @@ let browserClientCacheKey = "";
 let cachedProviderAvailability: AuthProviderAvailability | null = null;
 let cachedProviderAvailabilityAt = 0;
 let providerFetchPromise: Promise<AuthProviderAvailability> | null = null;
-let lastDiagnosticError: SupabaseDiagnosticError | null = null;
 const PROVIDER_AVAILABILITY_TTL_MS = 30_000;
 
 export function clearAuthProviderAvailabilityCache(): void {
@@ -250,76 +86,50 @@ export function clearAuthProviderAvailabilityCache(): void {
   cachedProviderAvailabilityAt = 0;
 }
 
-interface ResolvedPublicSupabaseConfig {
-  url: string;
-  key: string;
-  source: "runtime" | "build" | "none";
-  urlInfo: NormalizedSupabaseUrlResult;
-  keyInfo: NormalizedSupabaseKeyResult;
+function isValidPublicSupabaseUrl(url: string): boolean {
+  return Boolean(
+    url &&
+      /^https?:\/\/[^/\s]+/i.test(url) &&
+      !/\.lovable\.cloud(?:\/|$)/i.test(url),
+  );
 }
 
-function resolvePublicSupabaseConfig(): ResolvedPublicSupabaseConfig {
+function resolvePublicSupabaseConfig(): { url: string; key: string } {
   const winCfg =
     typeof window !== "undefined" ? window.__ROVVELA_PUBLIC_CONFIG__ : undefined;
-  const runtimeRawUrl = runtimeSupabaseConfig?.supabaseUrl ?? winCfg?.supabaseUrl;
-  const runtimeRawKey =
-    runtimeSupabaseConfig?.supabasePublishableKey ?? winCfg?.supabasePublishableKey;
+  const runtimeUrl = String(
+    runtimeSupabaseConfig?.supabaseUrl ?? winCfg?.supabaseUrl ?? "",
+  )
+    .trim()
+    .replace(/\/+$/, "");
+  const runtimeKey = String(
+    runtimeSupabaseConfig?.supabasePublishableKey ?? winCfg?.supabasePublishableKey ?? "",
+  ).trim();
 
-  if (runtimeRawUrl || runtimeRawKey) {
-    const runtimeUrlInfo = normalizePublicSupabaseUrl(runtimeRawUrl);
-    const runtimeKeyInfo = normalizePublicSupabaseKey(runtimeRawKey);
-    if (runtimeUrlInfo.valid && runtimeKeyInfo.valid) {
-      return {
-        url: runtimeUrlInfo.url,
-        key: runtimeKeyInfo.key,
-        source: "runtime",
-        urlInfo: runtimeUrlInfo,
-        keyInfo: runtimeKeyInfo,
-      };
-    }
+  // Prefer runtime SSR/API config if valid, then Vite build-time env vars
+  if (isValidPublicSupabaseUrl(runtimeUrl) && runtimeKey) {
+    return { url: runtimeUrl, key: runtimeKey };
   }
-
-  if (BUILD_URL_INFO.valid && BUILD_KEY_INFO.valid) {
-    return {
-      url: BUILD_URL_INFO.url,
-      key: BUILD_KEY_INFO.key,
-      source: "build",
-      urlInfo: BUILD_URL_INFO,
-      keyInfo: BUILD_KEY_INFO,
-    };
+  if (isValidPublicSupabaseUrl(BUILD_SUPABASE_URL) && BUILD_SUPABASE_PUBLISHABLE_KEY) {
+    return { url: BUILD_SUPABASE_URL, key: BUILD_SUPABASE_PUBLISHABLE_KEY };
   }
-
-  return {
-    url: "",
-    key: "",
-    source: "none",
-    urlInfo: BUILD_URL_INFO,
-    keyInfo: BUILD_KEY_INFO,
-  };
+  return { url: "", key: "" };
 }
 
 export async function ensurePublicSupabaseConfigLoaded(): Promise<boolean> {
   if (isSupabaseConfigured()) return true;
-  if (
-    typeof window === "undefined" ||
-    import.meta.env.MODE === "test" ||
-    IS_STATIC_SPA
-  ) {
+  if (typeof window === "undefined" || import.meta.env.MODE === "test") {
     return false;
   }
   if (!runtimeFetchPromise) {
     runtimeFetchPromise = fetch("/api/public-config", { cache: "no-store" })
       .then(async (res) => {
         if (!res.ok) return;
-        const ct = res.headers.get("content-type") ?? "";
-        if (!ct.includes("application/json")) return;
         const data = (await res.json()) as PublicRuntimeSupabaseConfig;
-        const normUrl = normalizePublicSupabaseUrl(data?.supabaseUrl);
-        const normKey = normalizePublicSupabaseKey(data?.supabasePublishableKey);
-        if (normUrl.valid && normKey.valid) {
+        if (data?.supabaseUrl && data?.supabasePublishableKey) {
           runtimeSupabaseConfig = {
-            supabaseUrl: normUrl.url,
-            supabasePublishableKey: normKey.key,
+            supabaseUrl: data.supabaseUrl.trim().replace(/\/+$/, ""),
+            supabasePublishableKey: data.supabasePublishableKey.trim(),
           };
           if (typeof window !== "undefined") {
             window.__ROVVELA_PUBLIC_CONFIG__ = runtimeSupabaseConfig;
@@ -337,339 +147,16 @@ export async function ensurePublicSupabaseConfigLoaded(): Promise<boolean> {
 
 export function isSupabaseConfigured(): boolean {
   const { url, key } = resolvePublicSupabaseConfig();
-  return Boolean(url && key);
+  return Boolean(isValidPublicSupabaseUrl(url) && key);
 }
 
 export function getSupabaseUrl(): string {
   return resolvePublicSupabaseConfig().url;
 }
 
-function isBrowserOffline(): boolean {
-  return typeof navigator !== "undefined" && navigator.onLine === false;
-}
-
-function extractRawErrorMessage(err: unknown): string {
-  if (typeof err === "string") return err;
-  if (err instanceof Error) return err.message || err.name;
-  if (typeof err === "object" && err !== null) {
-    const rec = err as Record<string, unknown>;
-    for (const field of ["message", "error_description", "msg", "error", "details"]) {
-      if (typeof rec[field] === "string" && rec[field]) {
-        return rec[field] as string;
-      }
-    }
-  }
-  return "";
-}
-
-function extractHttpStatus(err: unknown): number | null {
-  if (typeof err !== "object" || err === null) return null;
-  const rec = err as Record<string, unknown>;
-  const candidate = rec["status"] ?? rec["statusCode"];
-  return typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null;
-}
-
-export function classifySupabaseError(
-  err: unknown,
-  opts?: { isOffline?: boolean },
-): { category: SupabaseErrorCategory; message: string; raw: string } {
-  const raw = extractRawErrorMessage(err);
-  const lower = raw.toLowerCase();
-  const status = extractHttpStatus(err);
-  const offline = opts?.isOffline ?? isBrowserOffline();
-
-  if (
-    lower.includes("invalid path specified in request url") ||
-    lower.includes("no route matched with those values")
-  ) {
-    return {
-      category: "invalid_url_path",
-      raw,
-      message:
-        "Некоректний URL підключення Supabase (зайвий шлях на кшталт /rest/v1). Вкажіть базовий URL проєкту https://<project-ref>.supabase.co та перезберіть сайт.",
-    };
-  }
-
-  if (
-    lower.includes("supabase ще не підключено") ||
-    lower.includes("supabase не налаштовано") ||
-    lower.includes("missing_url") ||
-    lower.includes("missing_key")
-  ) {
-    return {
-      category: "not_configured",
-      raw,
-      message:
-        "Supabase ще не підключено. Перевірте VITE_SUPABASE_URL та VITE_SUPABASE_PUBLISHABLE_KEY у змінних GitHub Actions і перезапустіть публікацію.",
-    };
-  }
-
-  if (
-    lower.includes("invalid api key") ||
-    lower.includes("no api key found") ||
-    lower.includes("apikey") ||
-    lower.includes("invalid jwt") ||
-    (status === 401 && lower.includes("jwt"))
-  ) {
-    return {
-      category: "invalid_api_key",
-      raw,
-      message:
-        "Невірний публічний ключ Supabase (VITE_SUPABASE_PUBLISHABLE_KEY). Перевірте значення ключа в налаштуваннях GitHub Variables.",
-    };
-  }
-
-  const isAbortOrTimeout =
-    (err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError")) ||
-    lower.includes("aborterror") ||
-    lower.includes("timed out") ||
-    lower.includes("timeout");
-  if (isAbortOrTimeout) {
-    return {
-      category: "timeout",
-      raw,
-      message:
-        "Сервер Supabase не відповів вчасно (таймаут запиту). Спробуйте повторити дію через кілька секунд.",
-    };
-  }
-
-  const isTransportFailure =
-    lower.includes("failed to fetch") ||
-    lower.includes("load failed") ||
-    lower.includes("networkerror") ||
-    lower.includes("network request failed") ||
-    lower.includes("err_name_not_resolved") ||
-    lower.includes("fetch failed");
-
-  if (isTransportFailure) {
-    if (offline) {
-      return {
-        category: "offline",
-        raw,
-        message: "Відсутнє інтернет-з'єднання. Підключіться до мережі та спробуйте ще раз.",
-      };
-    }
-    return {
-      category: "server_unreachable",
-      raw,
-      message:
-        "Не вдалося з'єднатися із сервером Supabase. Можливі причини: некоректний URL проєкту, обмеження CORS/браузера або призупинений проєкт Supabase.",
-    };
-  }
-
-  if (lower.includes("rate limit") || lower.includes("too many requests") || status === 429) {
-    return {
-      category: "rate_limit",
-      raw,
-      message: "Забагато спроб. Зачекайте кілька хвилин і спробуйте знову.",
-    };
-  }
-
-  if (lower.includes("row-level security") || lower.includes("permission denied")) {
-    return {
-      category: "rls",
-      raw,
-      message: "Недостатньо прав у Supabase (RLS) для виконання цієї дії.",
-    };
-  }
-
-  return {
-    category: "unknown",
-    raw,
-    message: raw || "Помилка з'єднання із Supabase. Спробуйте ще раз.",
-  };
-}
-
-export function recordSupabaseDiagnosticError(context: string, err: unknown): void {
-  const classified = classifySupabaseError(err);
-  lastDiagnosticError = {
-    category: classified.category,
-    message: classified.raw || classified.message,
-    context,
-    at: new Date().toISOString(),
-  };
-}
-
-export function clearSupabaseDiagnosticError(): void {
-  lastDiagnosticError = null;
-}
-
-export function getSupabaseDiagnostics(): SupabaseDiagnosticsSnapshot {
-  const resolved = resolvePublicSupabaseConfig();
-  return {
-    configured: Boolean(resolved.url && resolved.key),
-    source: resolved.source,
-    urlOrigin: resolved.url || null,
-    urlHadPathStripped: resolved.urlInfo.hadPathStripped,
-    urlIssue: resolved.urlInfo.issue,
-    keyFormat: resolved.keyInfo.format,
-    keyIssue: resolved.keyInfo.issue,
-    staticSpaMode: IS_STATIC_SPA,
-    authRedirectUrl: getAuthRedirectUrl("/auth/callback"),
-    lastError: lastDiagnosticError ? { ...lastDiagnosticError } : null,
-  };
-}
-
-async function fetchWithTimeout(
-  input: RequestInfo | URL,
-  init: RequestInit | undefined,
-  timeoutMs: number,
-): Promise<Response> {
-  if (typeof AbortController === "undefined") {
-    return fetch(input, init);
-  }
-  const controller = new AbortController();
-  const upstreamSignal = init?.signal;
-  let timedOut = false;
-
-  const onUpstreamAbort = () => {
-    controller.abort(upstreamSignal?.reason);
-  };
-  if (upstreamSignal) {
-    if (upstreamSignal.aborted) {
-      controller.abort(upstreamSignal.reason);
-    } else {
-      upstreamSignal.addEventListener("abort", onUpstreamAbort, { once: true });
-    }
-  }
-
-  const timer = setTimeout(() => {
-    timedOut = true;
-    controller.abort(new Error("Supabase request timed out"));
-  }, timeoutMs);
-
-  try {
-    return await fetch(input, {
-      ...init,
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (timedOut) {
-      const timeoutErr = new Error("Supabase request timed out");
-      timeoutErr.name = "TimeoutError";
-      throw timeoutErr;
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-    if (upstreamSignal) {
-      upstreamSignal.removeEventListener("abort", onUpstreamAbort);
-    }
-  }
-}
-
-async function readErrorBodyText(res: Response): Promise<string> {
-  try {
-    const text = await res.text();
-    if (!text) return `HTTP ${res.status}`;
-    try {
-      const parsed = JSON.parse(text) as Record<string, unknown>;
-      const extracted = extractRawErrorMessage(parsed);
-      return extracted || text.slice(0, 200);
-    } catch {
-      return text.slice(0, 200);
-    }
-  } catch {
-    return `HTTP ${res.status}`;
-  }
-}
-
-/**
- * Honest live diagnostic probe against Supabase Auth & PostgREST endpoints.
- * Never fabricates a healthy status and never exposes API keys.
- */
-export async function checkSupabaseHealth(): Promise<SupabaseHealthCheckResult> {
-  const checkedAt = new Date().toISOString();
-  await ensurePublicSupabaseConfigLoaded();
-  const resolved = resolvePublicSupabaseConfig();
-
-  if (!resolved.url || !resolved.key) {
-    const diagnostics = getSupabaseDiagnostics();
-    return {
-      ok: false,
-      configured: false,
-      urlOrigin: null,
-      authEndpoint: {
-        ok: false,
-        status: null,
-        category: "not_configured",
-        error: "Supabase URL або ключ не задано.",
-      },
-      restEndpoint: {
-        ok: false,
-        status: null,
-        category: "not_configured",
-        error: "Supabase URL або ключ не задано.",
-      },
-      checkedAt,
-      diagnostics,
-    };
-  }
-
-  const probeEndpoint = async (endpointUrl: string, label: string): Promise<SupabaseEndpointProbe> => {
-    try {
-      const res = await fetchWithTimeout(
-        endpointUrl,
-        {
-          headers: { apikey: resolved.key },
-          cache: "no-store",
-        },
-        SUPABASE_PROBE_TIMEOUT_MS,
-      );
-      if (res.ok) {
-        return { ok: true, status: res.status };
-      }
-      const bodyMsg = await readErrorBodyText(res);
-      const classified = classifySupabaseError({ message: bodyMsg, status: res.status });
-      recordSupabaseDiagnosticError(label, { message: bodyMsg, status: res.status });
-      return {
-        ok: false,
-        status: res.status,
-        category: classified.category,
-        error: classified.message,
-      };
-    } catch (err) {
-      const classified = classifySupabaseError(err);
-      recordSupabaseDiagnosticError(label, err);
-      return {
-        ok: false,
-        status: null,
-        category: classified.category,
-        error: classified.message,
-      };
-    }
-  };
-
-  const [authEndpoint, restEndpoint] = await Promise.all([
-    probeEndpoint(`${resolved.url}/auth/v1/settings`, "health:auth"),
-    probeEndpoint(`${resolved.url}/rest/v1/platform_settings?select=id&limit=1`, "health:rest"),
-  ]);
-
-  if (authEndpoint.ok && restEndpoint.ok) {
-    clearSupabaseDiagnosticError();
-  }
-
-  return {
-    ok: authEndpoint.ok && restEndpoint.ok,
-    configured: true,
-    urlOrigin: resolved.url,
-    authEndpoint,
-    restEndpoint,
-    checkedAt,
-    diagnostics: getSupabaseDiagnostics(),
-  };
-}
-
-if (typeof window !== "undefined") {
-  window.__ROVVELA_SUPABASE_DIAG__ = {
-    getStatus: getSupabaseDiagnostics,
-    checkHealth: checkSupabaseHealth,
-  };
-}
-
 export function getSupabaseBrowserClient(): SupabaseClient | null {
   const { url, key } = resolvePublicSupabaseConfig();
-  if (!url || !key) return null;
+  if (!isValidPublicSupabaseUrl(url) || !key) return null;
   const cacheKey = `${url}::${key.slice(0, 16)}`;
   if (!browserClient || browserClientCacheKey !== cacheKey) {
     browserClient = createClient(url, key, {
@@ -678,9 +165,6 @@ export function getSupabaseBrowserClient(): SupabaseClient | null {
         autoRefreshToken: typeof window !== "undefined",
         detectSessionInUrl: typeof window !== "undefined",
         flowType: "pkce",
-      },
-      global: {
-        fetch: (input, init) => fetchWithTimeout(input, init, SUPABASE_FETCH_TIMEOUT_MS),
       },
     });
     browserClientCacheKey = cacheKey;
@@ -738,22 +222,20 @@ async function requireClient(): Promise<SupabaseClient> {
     client = getSupabaseBrowserClient();
   }
   if (!client) {
-    const diag = getSupabaseDiagnostics();
-    const detail =
-      diag.keyIssue === "secret_key_in_browser"
-        ? "Виявлено секретний ключ замість публічного VITE_SUPABASE_PUBLISHABLE_KEY."
-        : diag.urlIssue === "invalid_url" || diag.urlIssue === "invalid_protocol"
-          ? "Некоректний формат VITE_SUPABASE_URL (потрібен https://<project-ref>.supabase.co)."
-          : "Додайте VITE_SUPABASE_URL та VITE_SUPABASE_PUBLISHABLE_KEY у змінні середовища.";
-    const err = new Error(`Supabase ще не підключено. ${detail}`);
-    recordSupabaseDiagnosticError("requireClient", err);
-    throw err;
+    throw new Error(
+      "Supabase ще не підключено. Додайте VITE_SUPABASE_URL та VITE_SUPABASE_PUBLISHABLE_KEY у змінні середовища.",
+    );
   }
   return client;
 }
 
 export function formatAuthError(err: unknown): string {
-  const message = extractRawErrorMessage(err);
+  const message =
+    err instanceof Error
+      ? err.message
+      : typeof err === "object" && err !== null && "message" in err
+        ? String((err as { message?: unknown }).message ?? "")
+        : "";
   const lower = message.toLowerCase();
 
   if (lower.includes("invalid login credentials")) {
@@ -789,20 +271,9 @@ export function formatAuthError(err: unknown): string {
   if (lower.includes("otp_expired") || lower.includes("invalid or has expired")) {
     return "Посилання для підтвердження недійсне або його термін дії минув. Надішліть лист повторно.";
   }
-
-  const classified = classifySupabaseError(err);
-  if (
-    classified.category === "invalid_url_path" ||
-    classified.category === "invalid_api_key" ||
-    classified.category === "timeout" ||
-    classified.category === "offline" ||
-    classified.category === "server_unreachable" ||
-    classified.category === "not_configured"
-  ) {
-    recordSupabaseDiagnosticError("auth", err);
-    return classified.message;
+  if (lower.includes("network") || lower.includes("failed to fetch")) {
+    return "Помилка мережі. Перевірте інтернет-з'єднання та налаштування Supabase.";
   }
-
   return message || "Помилка авторизації. Спробуйте ще раз.";
 }
 
@@ -834,24 +305,16 @@ export async function fetchAuthProviderAvailability(
   }
   await ensurePublicSupabaseConfigLoaded();
   const { url, key } = resolvePublicSupabaseConfig();
-  if (!url || !key) {
+  if (!isValidPublicSupabaseUrl(url) || !key) {
     return fallback;
   }
   if (!providerFetchPromise || forceRefresh) {
-    providerFetchPromise = fetchWithTimeout(
-      `${url}/auth/v1/settings`,
-      {
-        headers: { apikey: key },
-        cache: "no-store",
-      },
-      SUPABASE_PROBE_TIMEOUT_MS,
-    )
+    providerFetchPromise = fetch(`${url}/auth/v1/settings`, {
+      headers: { apikey: key },
+      cache: "no-store",
+    })
       .then(async (res) => {
-        if (!res.ok) {
-          const bodyMsg = await readErrorBodyText(res);
-          recordSupabaseDiagnosticError("auth:settings", { message: bodyMsg, status: res.status });
-          return fallback;
-        }
+        if (!res.ok) return fallback;
         const data = (await res.json()) as { external?: Record<string, unknown> };
         const ext = data?.external ?? {};
         const result: AuthProviderAvailability = {
@@ -865,10 +328,7 @@ export async function fetchAuthProviderAvailability(
         cachedProviderAvailabilityAt = Date.now();
         return result;
       })
-      .catch((err) => {
-        recordSupabaseDiagnosticError("auth:settings", err);
-        return fallback;
-      })
+      .catch(() => fallback)
       .finally(() => {
         providerFetchPromise = null;
       });
@@ -1306,7 +766,7 @@ export function subscribeAuthState(
     if (
       typeof window !== "undefined" &&
       window.location.search &&
-      !window.location.pathname.endsWith("/auth/callback")
+      window.location.pathname !== "/auth/callback"
     ) {
       const params = new URLSearchParams(window.location.search);
       const tokenHash = params.get("token_hash");

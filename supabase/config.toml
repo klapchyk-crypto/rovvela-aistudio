@@ -14,9 +14,6 @@ max_rows = 1000
 enabled = true
 site_url = "https://rovvela-aistudio.netlify.app"
 additional_redirect_urls = [
-  "https://klapchyk-crypto.github.io/rovvela-aistudio/**",
-  "https://klapchyk-crypto.github.io/rovvela-aistudio/auth/callback",
-  "https://klapchyk-crypto.github.io/rovvela-aistudio/login",
   "https://rovvela-aistudio.netlify.app/**",
   "https://rovvela-aistudio.netlify.app/auth/callback",
   "https://rovvela-aistudio.netlify.app/login",

@@ -1,5 +1,5 @@
 import { Link, useHydrated, useLocation, type LinkProps } from "@tanstack/react-router";
-import { ArrowUpRight, Database, FileText, KeyRound, Menu, MoreHorizontal, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
+import { ArrowUpRight, Database, FileText, KeyRound, Menu, ShieldAlert, ShieldCheck, type LucideIcon } from "lucide-react";
 import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ import {
   useAuthSession,
 } from "../store";
 import type { Role } from "../types";
-import { Logo } from "./primitives";
+import { DemoTag, Logo } from "./primitives";
 import { EmailVerificationCard } from "./email-verification-card";
 import { RoleMenu } from "./role-menu";
 
@@ -39,8 +39,6 @@ interface Props {
   home: "/host" | "/control";
   role: Role;
   nav: NavItem[];
-  mobileBottomNav?: NavItem[];
-  moreNav?: NavItem[];
   topbar?: ReactNode;
   children: ReactNode;
 }
@@ -74,22 +72,18 @@ function NavList({ nav, home, pathname, onNavigate }: { nav: NavItem[]; home: st
   );
 }
 
-export function DashboardShell({ product, home, role, nav, mobileBottomNav, moreNav, topbar, children }: Props) {
+export function DashboardShell({ product, home, role, nav, topbar, children }: Props) {
   const hydrated = useHydrated();
   const app = useApp();
   const session = useAuthSession();
   const { pathname } = useLocation();
   const [open, setOpen] = useState(false);
-  const [moreOpen, setMoreOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [hostAgreed, setHostAgreed] = useState(false);
   const [providers, setProviders] = useState<AuthProviderAvailability | null>(null);
   const [serverAdminDenied, setServerAdminDenied] = useState(false);
   const [serverAdminReason, setServerAdminReason] = useState("");
-  useEffect(() => {
-    setOpen(false);
-    setMoreOpen(false);
-  }, [pathname]);
+  useEffect(() => setOpen(false), [pathname]);
 
   useEffect(() => {
     if (session.uid || import.meta.env.MODE === "test") return;
@@ -159,7 +153,7 @@ export function DashboardShell({ product, home, role, nav, mobileBottomNav, more
           <Logo sub={product} />
           <h1 className="mt-6 text-xl font-semibold">Увійдіть для доступу до {product}</h1>
           <p className="mt-2 text-sm text-muted-foreground">
-            Авторизуйтеся через Email, Google, Apple або Facebook, щоб керувати об'єктами, бронюваннями та налаштуваннями.
+            Авторизуйтеся через Email, Google, Apple або Facebook (Supabase Auth), щоб керувати об'єктами, бронюваннями та налаштуваннями.
           </p>
           <div className="mt-5 flex flex-col gap-2">
             <Button asChild className="w-full">
@@ -380,14 +374,8 @@ export function DashboardShell({ product, home, role, nav, mobileBottomNav, more
     </div>
   );
 
-  const hasBottomNav = Boolean(mobileBottomNav && mobileBottomNav.length > 0);
-  const moreBadgeTotal = (moreNav ?? []).reduce((sum, item) => sum + (item.badge ?? 0), 0);
-  const isMoreActive = (moreNav ?? []).some((item) =>
-    item.to === home ? pathname === home || pathname === `${home}/` : pathname.startsWith(String(item.to)),
-  );
-
   return (
-    <div className="min-h-screen overflow-x-clip bg-background">
+    <div className="min-h-screen bg-background">
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-60 lg:block">{sidebar()}</aside>
       <Sheet open={open} onOpenChange={setOpen}>
         <SheetContent side="left" className="w-72 border-0 p-0 [&>button]:text-ink-foreground">
@@ -396,95 +384,22 @@ export function DashboardShell({ product, home, role, nav, mobileBottomNav, more
         </SheetContent>
       </Sheet>
 
-      {hasBottomNav && (
-        <Sheet open={moreOpen} onOpenChange={setMoreOpen}>
-          <SheetContent
-            side="bottom"
-            className="max-h-[82vh] overflow-y-auto rounded-t-2xl border-t bg-card px-4 pb-8 pt-4 lg:hidden"
-          >
-            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-border" aria-hidden />
-            <SheetTitle className="mb-3 text-base font-semibold">Меню власника</SheetTitle>
-            <nav className="divide-y divide-border/70">
-              {(moreNav ?? []).map((item) => {
-                const Icon = item.icon;
-                const active =
-                  item.to === home
-                    ? pathname === home || pathname === `${home}/`
-                    : pathname.startsWith(String(item.to));
-                return (
-                  <Link
-                    key={String(item.to)}
-                    to={item.to}
-                    onClick={() => setMoreOpen(false)}
-                    className={cn(
-                      "flex min-h-12 items-center gap-3 px-2 py-2.5 text-sm transition-colors",
-                      active ? "font-semibold text-primary" : "text-foreground",
-                    )}
-                  >
-                    <Icon className={cn("size-5 shrink-0", active ? "text-primary" : "text-muted-foreground")} />
-                    <span className="min-w-0 flex-1 truncate">{item.label}</span>
-                    {item.badge ? (
-                      <span className="tabular rounded-full bg-primary px-2 py-0.5 text-xs font-semibold text-primary-foreground">
-                        {item.badge}
-                      </span>
-                    ) : null}
-                  </Link>
-                );
-              })}
-              {product === "HOST" && session.isAdmin && (
-                <Link
-                  to="/control"
-                  onClick={() => {
-                    setRole("admin");
-                    setMoreOpen(false);
-                  }}
-                  className="flex min-h-12 items-center gap-3 px-2 py-2.5 text-sm font-medium text-ember-foreground"
-                >
-                  <ShieldCheck className="size-5 shrink-0 text-ember-foreground" />
-                  <span className="min-w-0 flex-1 truncate">Панель ROVVELA CONTROL</span>
-                </Link>
-              )}
-              <Link
-                to="/legal"
-                onClick={() => setMoreOpen(false)}
-                className="flex min-h-12 items-center gap-3 px-2 py-2.5 text-sm text-muted-foreground"
-              >
-                <FileText className="size-5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">Юридичні документи</span>
-              </Link>
-              <Link
-                to="/"
-                onClick={() => setMoreOpen(false)}
-                className="flex min-h-12 items-center gap-3 px-2 py-2.5 text-sm text-muted-foreground"
-              >
-                <ArrowUpRight className="size-5 shrink-0" />
-                <span className="min-w-0 flex-1 truncate">Відкрити ROVVELA TRAVEL</span>
-              </Link>
-            </nav>
-          </SheetContent>
-        </Sheet>
-      )}
-
       <div className="lg:pl-60">
-        <header className={cn("sticky top-0 z-20 flex items-center gap-2 border-b bg-background/90 px-3 backdrop-blur-xl sm:px-5", hasBottomNav ? "h-12 sm:h-14" : "h-14")}>
-          <Button variant="ghost" size="icon" className="size-10 shrink-0 lg:hidden" aria-label="Відкрити меню" onClick={() => setOpen(true)}>
+        <header className="sticky top-0 z-20 flex h-14 items-center gap-2 border-b bg-background/80 px-3 backdrop-blur-xl sm:px-5">
+          <Button variant="ghost" size="icon" className="lg:hidden" aria-label="Відкрити меню" onClick={() => setOpen(true)}>
             <Menu />
           </Button>
           <div className="flex min-w-0 flex-1 items-center gap-2">{topbar}</div>
+          <DemoTag className="hidden sm:inline-flex">Supabase · тестові оплати</DemoTag>
           <RoleMenu compact />
         </header>
-        <main
-          className={cn(
-            "mx-auto w-full max-w-[1400px] animate-fade px-3 py-4 sm:px-5 sm:py-6",
-            hasBottomNav && "pb-24 lg:pb-8",
-          )}
-        >
+        <main className="mx-auto w-full max-w-[1400px] animate-fade px-3 py-5 sm:px-5 sm:py-6">
           {session.isAdmin && session.dbSeeded === false && (
             <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-ember/50 bg-ember/10 p-4 text-sm">
               <div>
-                <p className="font-semibold">База даних ще порожня</p>
+                <p className="font-semibold">База даних Supabase ще порожня</p>
                 <p className="text-xs text-muted-foreground">
-                  Зараз відображаються локальні демо-дані. Натисніть кнопку або запустіть SQL-міграцію, щоб перенести 7 демонстраційних об'єктів у базу даних.
+                  Зараз відображаються локальні демо-дані. Натисніть кнопку або запустіть SQL-міграцію, щоб перенести всі 42 об'єкти у Supabase PostgreSQL.
                 </p>
               </div>
               <Button
@@ -505,75 +420,6 @@ export function DashboardShell({ product, home, role, nav, mobileBottomNav, more
           {children}
         </main>
       </div>
-
-      {hasBottomNav && mobileBottomNav && (
-        <nav
-          aria-label="Мобільна навігація власника"
-          data-testid="host-mobile-bottom-nav"
-          className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 backdrop-blur-lg lg:hidden"
-          style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
-        >
-          <div
-            className="mx-auto grid h-16 max-w-lg items-stretch"
-            style={{
-              gridTemplateColumns: `repeat(${mobileBottomNav.length + (moreNav?.length ? 1 : 0)}, minmax(0, 1fr))`,
-            }}
-          >
-            {mobileBottomNav.map((item) => {
-              const Icon = item.icon;
-              const active =
-                item.to === home
-                  ? pathname === home || pathname === `${home}/`
-                  : pathname.startsWith(String(item.to));
-              return (
-                <Link
-                  key={String(item.to)}
-                  to={item.to}
-                  aria-current={active ? "page" : undefined}
-                  className={cn(
-                    "relative flex min-h-12 flex-col items-center justify-center gap-0.5 px-1 text-[11px] transition-colors",
-                    active ? "font-semibold text-primary" : "text-muted-foreground hover:text-foreground",
-                  )}
-                >
-                  {active && <span className="absolute inset-x-3 top-0 h-0.5 rounded-full bg-primary" />}
-                  <span className="relative">
-                    <Icon className="size-5" />
-                    {item.badge ? (
-                      <span className="tabular absolute -right-2.5 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground">
-                        {item.badge > 99 ? "99+" : item.badge}
-                      </span>
-                    ) : null}
-                  </span>
-                  <span className="max-w-full truncate leading-tight">{item.label}</span>
-                </Link>
-              );
-            })}
-            {moreNav && moreNav.length > 0 && (
-              <button
-                type="button"
-                aria-label="Ще розділи"
-                aria-expanded={moreOpen}
-                onClick={() => setMoreOpen(true)}
-                className={cn(
-                  "relative flex min-h-12 flex-col items-center justify-center gap-0.5 px-1 text-[11px] transition-colors",
-                  isMoreActive || moreOpen ? "font-semibold text-primary" : "text-muted-foreground hover:text-foreground",
-                )}
-              >
-                {isMoreActive && <span className="absolute inset-x-3 top-0 h-0.5 rounded-full bg-primary" />}
-                <span className="relative">
-                  <MoreHorizontal className="size-5" />
-                  {moreBadgeTotal > 0 && (
-                    <span className="tabular absolute -right-2.5 -top-1.5 grid min-w-4 place-items-center rounded-full bg-primary px-1 text-[10px] font-semibold leading-4 text-primary-foreground">
-                      {moreBadgeTotal > 99 ? "99+" : moreBadgeTotal}
-                    </span>
-                  )}
-                </span>
-                <span className="max-w-full truncate leading-tight">Ще</span>
-              </button>
-            )}
-          </div>
-        </nav>
-      )}
     </div>
   );
 }

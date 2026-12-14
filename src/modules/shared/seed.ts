@@ -1,31 +1,16 @@
 import { SITE_BRAND, SITE_EMAILS } from "@/lib/site-config";
 import { CATEGORY_MAP, DEMO_ACCOUNT } from "./catalog";
 import { addDays } from "./format";
-import { CURRENT_HOST_LEGAL_VERSION, DEFAULT_LEGAL_DOCS } from "./legal-defaults";
+import { DEFAULT_LEGAL_DOCS } from "./legal-defaults";
 import { galleryFor } from "./photos";
 import type {
-  AppState, AuditEntry, Booking, BookingStatus, CategoryId, CommissionEntry, CommissionPayment,
-  CommissionRateChange, HostNotice, Listing, ListingStatus, Payment, Region, Review, Thread,
-  Ticket, User,
+  AppState, AuditEntry, Booking, BookingStatus, CategoryId, HostNotice, Listing, ListingStatus,
+  Payment, Region, Review, Thread, Ticket, User,
 } from "./types";
 
-export const STATE_VERSION = 4;
+export const STATE_VERSION = 3;
 /** All demo dates are laid out around this day so the prototype reads the same every time. */
 export const DEMO_TODAY = "2026-12-11";
-
-/**
- * Curated set of 7 geographically diverse Ukrainian demo stays kept for platform launch
- * (preserving their original Supabase seed IDs so local fallback & DB stay aligned).
- */
-export const CURATED_DEMO_LISTING_IDS = [
-  "l-1",
-  "l-2",
-  "l-7",
-  "l-8",
-  "l-11",
-  "l-12",
-  "l-21",
-] as const;
 
 function prng(seed: number) {
   let a = seed;
@@ -68,15 +53,50 @@ export const PLACES: [string, string, number, number][] = [
   ["Бакота", "khm", 48.585, 26.997],
 ];
 
-/** id, title, category, city, price, guests, host index, status */
-const SPECS: [string, string, CategoryId, string, number, number, number, ListingStatus][] = [
-  ["l-1", "Лофт біля площі Ринок", "apartment", "Львів", 2400, 4, 1, "published"],
-  ["l-2", "Квартира з видом на Дніпро", "apartment", "Київ", 3200, 3, 2, "published"],
-  ["l-7", "Хата під стріхою", "house", "Канів", 2100, 5, 7, "published"],
-  ["l-8", "Будинок над озером Світязь", "house", "Світязь", 2800, 6, 2, "published"],
-  ["l-11", "Будинок із садом", "house", "Полтава", 1800, 5, 5, "published"],
-  ["l-12", "A-frame у Яремчі", "cottage", "Яремче", 4200, 4, 0, "published"],
-  ["l-21", "Купол над Синевиром", "glamping", "Синевир", 3800, 2, 6, "published"],
+/** title, category, city, price, guests, host index, status */
+const SPECS: [string, CategoryId, string, number, number, number, ListingStatus][] = [
+  ["Лофт біля площі Ринок", "apartment", "Львів", 2400, 4, 1, "published"],
+  ["Квартира з видом на Дніпро", "apartment", "Київ", 3200, 3, 2, "published"],
+  ["Студія біля моря", "apartment", "Одеса", 1900, 2, 3, "published"],
+  ["Апартаменти в старому місті", "apartment", "Чернівці", 1700, 3, 4, "published"],
+  ["Світла квартира в центрі", "apartment", "Харків", 1500, 2, 5, "moderation"],
+  ["Квартира над Ужем", "apartment", "Ужгород", 1600, 4, 6, "published"],
+  ["Хата під стріхою", "house", "Канів", 2100, 5, 7, "published"],
+  ["Будинок над озером Світязь", "house", "Світязь", 2800, 6, 2, "published"],
+  ["Садиба біля фортеці", "house", "Кам'янець-Подільський", 2300, 6, 3, "published"],
+  ["Будинок у Затоці", "house", "Затока", 3400, 7, 4, "paused"],
+  ["Будинок із садом", "house", "Полтава", 1800, 5, 5, "published"],
+  ["A-frame у Яремчі", "cottage", "Яремче", 4200, 4, 0, "published"],
+  ["Котедж із чаном", "cottage", "Буковель", 6500, 8, 0, "published"],
+  ["Шале у Славському", "cottage", "Славське", 5200, 6, 1, "published"],
+  ["Котедж на полонині", "cottage", "Верховина", 3900, 6, 6, "moderation"],
+  ["Лісовий котедж", "cottage", "Микуличин", 4600, 5, 0, "needs_fixes"],
+  ["Гостьовий дім «Ґражда»", "guesthouse", "Ворохта", 1400, 2, 7, "published"],
+  ["Гостьовий дім у Мукачеві", "guesthouse", "Мукачево", 1300, 3, 6, "published"],
+  ["Садиба в Косові", "guesthouse", "Косів", 1200, 4, 7, "published"],
+  ["Гостьовий дім біля бювету", "guesthouse", "Трускавець", 1500, 2, 1, "rejected"],
+  ["Купол над Синевиром", "glamping", "Синевир", 3800, 2, 6, "published"],
+  ["Глемпінг у соснах", "glamping", "Шацьк", 3100, 2, 2, "published"],
+  ["Глемпінг над Дністром", "glamping", "Бакота", 2900, 3, 3, "published"],
+  ["Купольний табір «Зорі»", "glamping", "Микуличин", 3600, 2, 0, "moderation"],
+  ["Кемпінг «Тиха затока»", "camping", "Коблеве", 450, 4, 4, "published"],
+  ["Кемпінг біля Світязя", "camping", "Світязь", 380, 4, 2, "published"],
+  ["Кемпінг на Хортиці", "camping", "Запоріжжя", 350, 4, 5, "moderation"],
+  ["Кемпінг над Тетеревом", "camping", "Житомир", 300, 4, 5, "published"],
+  ["Місце під намет із видом на Говерлу", "tent", "Ворохта", 180, 3, 7, "published"],
+  ["Намет на березі Дністра", "tent", "Бакота", 150, 3, 3, "published"],
+  ["Галявина в сосновому лісі", "tent", "Чернігів", 120, 2, 5, "published"],
+  ["Автодім на чотири місця", "motorhome", "Київ", 4800, 4, 2, "published"],
+  ["Компактний кемпер для двох", "motorhome", "Львів", 4200, 2, 1, "published"],
+  ["Автодім для подорожі Карпатами", "motorhome", "Івано-Франківськ", 4500, 5, 0, "published"],
+  ["Караван біля озера", "caravan", "Шацьк", 1600, 3, 2, "published"],
+  ["Ретро-караван у саду", "caravan", "Вінниця", 1400, 2, 4, "blocked"],
+  ["Караван на узбережжі", "caravan", "Затока", 1800, 4, 4, "published"],
+  ["Стоянка «Карпатський двір»", "rvpark", "Яремче", 500, 4, 0, "published"],
+  ["Кемпер-майданчик біля Умані", "rvpark", "Умань", 400, 4, 3, "published"],
+  ["Стоянка біля Дунаю", "rvpark", "Вилкове", 420, 4, 4, "moderation"],
+  ["Майданчик для автодомів у Тернополі", "rvpark", "Тернопіль", 380, 4, 1, "published"],
+  ["Кемпер-стоп Миргород", "rvpark", "Миргород", 360, 4, 5, "published"],
 ];
 
 const HOSTS = [
@@ -141,13 +161,6 @@ export function buildSeed(): AppState {
       { at: iso(addDays(DEMO_TODAY, -int(7, 20))), text: role === "host" ? "Відповів(ла) на повідомлення гостя" : "Додав(ла) об'єкт до обраного" },
       { at: iso(addDays(DEMO_TODAY, -int(21, 60))), text: "Оновив(ла) дані профілю" },
     ],
-    ...(role === "host"
-      ? {
-          canHost: true,
-          hostTermsVersion: CURRENT_HOST_LEGAL_VERSION,
-          hostTermsAcceptedAt: iso(addDays(DEMO_TODAY, -int(10, 90)), "11:00"),
-        }
-      : {}),
   });
   HOSTS.forEach((n, i) => users.push(mkUser(`h-${i + 1}`, n, "host", i)));
   TRAVELERS.forEach((n, i) => users.push(mkUser(`t-${i + 1}`, n, "traveler", i)));
@@ -160,7 +173,7 @@ export function buildSeed(): AppState {
     cities: PLACES.filter((p) => p[1] === id).map((p) => p[0]),
   }));
 
-  const listings: Listing[] = SPECS.map(([id, title, category, city, price, guests, hostIdx, status], i) => {
+  const listings: Listing[] = SPECS.map(([title, category, city, price, guests, hostIdx, status], i) => {
     const place = PLACES.find((p) => p[0] === city) ?? PLACES[0]!;
     const def = CATEGORY_MAP[category];
     const isHome = def.fields.includes("bedrooms");
@@ -188,7 +201,7 @@ export function buildSeed(): AppState {
     }
     const live = status === "published" || status === "paused" || status === "blocked";
     return {
-      id,
+      id: `l-${i + 1}`,
       title,
       category,
       status,
@@ -220,13 +233,11 @@ export function buildSeed(): AppState {
       cancellation: pick(["flexible", "moderate", "moderate", "strict"] as const),
       checkIn: "15:00",
       checkOut: "11:00",
-      acceptedPaymentMethods: ["cash", "card_to_owner"],
-      paymentInstructions: "",
       blockedDates: [addDays(DEMO_TODAY, int(4, 9)), addDays(DEMO_TODAY, int(10, 16))],
-      seasonal: price > 2500 ? [{ id: `s-${id}`, from: "2026-12-28", to: "2027-01-08", price: Math.round(price * 1.4 / 100) * 100 }] : [],
+      seasonal: price > 2500 ? [{ id: `s-${i}`, from: "2026-12-28", to: "2027-01-08", price: Math.round(price * 1.4 / 100) * 100 }] : [],
       rating: live ? Math.round((4.3 + rnd() * 0.7) * 10) / 10 : 0,
-      reviewsCount: live ? int(3, 42) : 0,
-      views: live ? int(240, 2400) : int(0, 40),
+      reviewsCount: live ? int(3, 86) : 0,
+      views: live ? int(240, 5200) : int(0, 40),
       createdAt: iso(created),
       updatedAt: iso(addDays(DEMO_TODAY, -int(0, 7))),
       history,
@@ -234,16 +245,12 @@ export function buildSeed(): AppState {
   });
 
   const published = listings.filter((l) => l.status === "published");
-  const hostOwned = published.filter((x) => x.hostId === DEMO_ACCOUNT.host);
   const bookings: Booking[] = [];
   const statuses: BookingStatus[] = ["completed", "completed", "completed", "confirmed", "confirmed", "pending", "cancelled"];
-  for (let i = 0; i < 14; i++) {
-    const l =
-      i < 4 && hostOwned.length > 0
-        ? hostOwned[i % hostOwned.length]!
-        : published[i % published.length]!;
+  for (let i = 0; i < 64; i++) {
+    const l = i < 14 ? (published.filter((x) => x.hostId === DEMO_ACCOUNT.host)[i % 4] ?? pick(published)) : pick(published);
     const status = statuses[i % statuses.length] ?? "confirmed";
-    const offset = status === "completed" ? -int(6, 150) : status === "cancelled" ? int(-40, 15) : int(2, 18);
+    const offset = status === "completed" ? -int(6, 150) : status === "cancelled" ? int(-40, 30) : int(2, 45);
     const nights = Math.max(l.minNights, int(1, 5));
     const from = addDays(DEMO_TODAY, offset);
     const guests = int(1, l.guests);
@@ -259,12 +266,7 @@ export function buildSeed(): AppState {
       nights,
       total,
       commission: Math.round(total * 0.1),
-      commissionPct: 10,
       status,
-      paymentMethod: i % 2 === 0 ? "cash" : "card_to_owner",
-      hostPaymentStatus: status === "completed" ? "owner_confirmed" : "awaiting_onsite",
-      hostStayConfirmation: status === "completed" ? "confirmed" : "pending",
-      travelerStayConfirmation: status === "completed" ? "confirmed" : "pending",
       createdAt: iso(addDays(from, -int(3, 30)), `${String(int(8, 22)).padStart(2, "0")}:15`),
     });
   }
@@ -272,50 +274,7 @@ export function buildSeed(): AppState {
 
   const name = (id: string) => users.find((u) => u.id === id)?.name ?? id;
   const payments: Payment[] = [];
-  const commissionEntries: CommissionEntry[] = [];
-  const commissionPayments: CommissionPayment[] = [];
-  let commIdx = 0;
   bookings.forEach((b) => {
-    if (b.status === "completed") {
-      commIdx += 1;
-      const accruedAt = iso(addDays(b.to, 1), "10:00");
-      const dueAt = addDays(b.to, 15);
-      const isPaid = commIdx % 3 !== 0;
-      const isOverdue = !isPaid && dueAt < DEMO_TODAY;
-      const entryId = `CE-${b.id.slice(3)}`;
-      commissionEntries.push({
-        id: entryId,
-        bookingId: b.id,
-        listingId: b.listingId,
-        hostId: b.hostId,
-        bookingTotal: b.total,
-        commissionPct: b.commissionPct ?? 10,
-        commissionAmount: b.commission,
-        paidAmount: isPaid ? b.commission : 0,
-        currency: "UAH",
-        status: isPaid ? "paid" : isOverdue ? "overdue" : "unpaid",
-        accruedAt,
-        dueAt,
-        ...(isPaid ? { paidAt: iso(addDays(b.to, 5), "14:20") } : {}),
-        createdAt: accruedAt,
-        updatedAt: accruedAt,
-      });
-      if (isPaid) {
-        commissionPayments.push({
-          id: `CP-${b.id.slice(3)}`,
-          commissionEntryId: entryId,
-          bookingId: b.id,
-          hostId: b.hostId,
-          amount: b.commission,
-          currency: "UAH",
-          paymentDate: addDays(b.to, 5),
-          reference: `BANK-${10400 + commIdx}`,
-          note: "Переказ комісії підтверджено (демо)",
-          confirmedBy: "Ірина Бондар",
-          createdAt: iso(addDays(b.to, 5), "14:20"),
-        });
-      }
-    }
     if (b.status === "pending") return;
     const paidAt = b.createdAt;
     payments.push({ id: `P-${b.id.slice(3)}`, bookingId: b.id, type: "payment", amount: b.total, status: "success", at: paidAt, party: name(b.travelerId) });
@@ -327,29 +286,11 @@ export function buildSeed(): AppState {
     payments.push({ id: `O-${b.id.slice(3)}`, bookingId: b.id, type: "payout", amount: b.total - b.commission, status: b.status === "completed" ? "success" : "pending", at: iso(addDays(b.to, 1), "09:00"), party: name(b.hostId) });
   });
   payments.sort((a, b) => b.at.localeCompare(a.at));
-  commissionEntries.sort((a, b) => b.accruedAt.localeCompare(a.accruedAt));
-  commissionPayments.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-
-  const commissionRateHistory: CommissionRateChange[] = [
-    {
-      id: "crh-1",
-      scope: "global",
-      targetLabel: "Глобальна ставка платформи",
-      oldPct: null,
-      newPct: 10,
-      reason: "Базова ставка комісії ROVVELA за завершені проживання",
-      changedBy: "Ірина Бондар",
-      changedAt: iso(addDays(DEMO_TODAY, -90), "09:00"),
-    },
-  ];
 
   const reviews: Review[] = [];
-  for (let i = 0; i < 14; i++) {
-    const l =
-      i < 4 && hostOwned.length > 0
-        ? hostOwned[i % hostOwned.length]!
-        : published[i % published.length]!;
-    const flagged = i === 4;
+  for (let i = 0; i < 34; i++) {
+    const l = i < 8 ? (published.filter((x) => x.hostId === DEMO_ACCOUNT.host)[i % 4] ?? pick(published)) : pick(published);
+    const flagged = i % 8 === 4;
     const text = REVIEW_TEXTS[i % REVIEW_TEXTS.length] ?? "";
     reviews.push({
       id: `rev-${i + 1}`,
@@ -408,25 +349,33 @@ export function buildSeed(): AppState {
 
   const audit: AuditEntry[] = [
     ["Ірина Бондар", "Схвалила оголошення", "A-frame у Яремчі"],
+    ["Сергій Олійник", "Запитав виправлення", "Лісовий котедж"],
+    ["Ірина Бондар", "Відхилила оголошення", "Гостьовий дім біля бювету"],
+    ["Тетяна Чорна", "Призупинила публікацію", "Будинок у Затоці"],
+    ["Ірина Бондар", "Заблокувала користувача", "Катерина Лисенко"],
     ["Сергій Олійник", "Приховав відгук", "Купол над Синевиром"],
     ["Тетяна Чорна", "Змінила розмір комісії", "10%"],
-    ["Ірина Бондар", "Схвалила оголошення", "Лофт біля площі Ринок"],
-    ["Ірина Бондар", "Схвалила оголошення", "Будинок над озером Світязь"],
+    ["Сергій Олійник", "Спроба змінити налаштування без прав", "Параметри виплат"],
+    ["Ірина Бондар", "Заблокувала оголошення", "Ретро-караван у саду"],
+    ["Тетяна Чорна", "Додала населений пункт", "Бакота"],
     ["Сергій Олійник", "Закрив звернення", "SUP-304"],
+    ["Ірина Бондар", "Увімкнула категорію", "Стоянки для автодомів"],
   ].map(([actor, action, target], i) => ({
     id: `au-${i + 1}`,
     at: iso(addDays(DEMO_TODAY, -Math.floor(i * 1.3)), `${String(17 - (i % 8)).padStart(2, "0")}:${i % 2 ? "24" : "48"}`),
     actor: actor as string,
     action: action as string,
     target: target as string,
-    result: "success" as const,
+    result: i === 7 ? ("denied" as const) : ("success" as const),
   }));
 
   const notices: HostNotice[] = [
     "Нове бронювання на «A-frame у Яремчі» очікує підтвердження",
-    "Новий відгук: 5 зірок для «A-frame у Яремчі»",
-    "Комісію за завершене проживання підтверджено (демо)",
-  ].map((text, i) => ({ id: `n-${i + 1}`, hostId: DEMO_ACCOUNT.host, text, at: iso(addDays(DEMO_TODAY, -i), "08:30"), read: i > 0 }));
+    "Модератор запитав виправлення для «Лісовий котедж»",
+    "Новий відгук: 5 зірок для «Котедж із чаном»",
+    "Виплату за листопад сформовано (демо)",
+    "«Купольний табір «Зорі»» передано на модерацію",
+  ].map((text, i) => ({ id: `n-${i + 1}`, hostId: DEMO_ACCOUNT.host, text, at: iso(addDays(DEMO_TODAY, -i), "08:30"), read: i > 1 }));
 
   return {
     version: STATE_VERSION,
@@ -436,9 +385,6 @@ export function buildSeed(): AppState {
     bookings,
     payments,
     payoutRequests: [],
-    commissionEntries,
-    commissionPayments,
-    commissionRateHistory,
     notifications: [],
     legalDocs: DEFAULT_LEGAL_DOCS,
     legalDocVersions: [],
@@ -457,12 +403,7 @@ export function buildSeed(): AppState {
       supportEmail: SITE_EMAILS.support,
       defaultCurrency: "UAH",
       commissionPct: 10,
-      providerFeePct: 0,
-      commissionDueDays: 14,
-      overdueRestrictionDays: 14,
-      stayConfirmationWindowDays: 5,
-      hostCommissionOnlinePayEnabled: false,
-      livePaymentsEnabled: false,
+      providerFeePct: 2,
       premoderation: false,
       minPhotos: 3,
       maxPhotos: 10,

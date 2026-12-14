@@ -1,7 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { lazyRoute } from "@/modules/shared/ui/lazy-route";
-
-const ListingWizard = lazyRoute(() => import("@/modules/host/ListingWizard"), "ListingWizard");
+import { ListingWizard } from "@/modules/host/ListingWizard";
 export const Route = createFileRoute("/host/add")({
   head: () => ({ meta: [
     { title: "Додати об’єкт — ROVVELA HOST" },

@@ -20,43 +20,36 @@ import { useEffect, useState, type ReactNode } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog";
+import { createPaymentOrder } from "@/lib/commercial-client";
 import {
   consumeUrlAuthFeedback,
   fetchAuthProviderAvailability,
   type AuthProviderAvailability,
   type SelfRegistrableRole,
 } from "@/lib/supabase";
-import {
-  DIRECT_PAYMENT_METHOD_LABELS,
-  HOST_PAYMENT_STATUS_LABELS,
-  ROLE_LABELS,
-} from "@/modules/shared/catalog";
-import {
-  fmtDate,
-  fmtDateTime,
-  guestsLabel,
-  money,
-  nightsLabel,
-  toISODate,
-} from "@/modules/shared/format";
+import { ROLE_LABELS } from "@/modules/shared/catalog";
+import { fmtDate, fmtDateTime, guestsLabel, money, nightsLabel } from "@/modules/shared/format";
 import { CURRENT_LEGAL_VERSION } from "@/modules/shared/legal-defaults";
 import {
-  acceptHostLegalAgreement,
+  calcRefundQuote,
+  resolveEffectiveCommissionPct,
+  resolveProviderFeePct,
+} from "@/modules/shared/pricing";
+import {
   acceptLegalDocuments,
   addReview,
+  attachBookingPaymentOrder,
   canUseTestMode,
   cancelBookingWithPolicyRefund,
   completePasswordReset,
   createTicket,
   currentUser,
-  getCurrentHostAgreementVersion,
   isTravelerOfRecord,
   loginWithApple,
   loginWithEmailAccount,
   loginWithFacebook,
   loginWithGoogle,
   logoutAccount,
-  openBookingDispute,
   registerWithEmailAccount,
   replyUserTicket,
   resetDemo,
@@ -65,7 +58,6 @@ import {
   sendTravelerMessage,
   setPasswordRecoveryMode,
   setRole,
-  submitStayConfirmation,
   updateMarketingConsent,
   updateProfile,
   useApp,
@@ -79,6 +71,7 @@ import { NotificationsPanel } from "@/modules/shared/ui/notifications-panel";
 import {
   Avatar,
   BookingStatusPill,
+  DemoTag,
   Empty,
   Field,
   inputClass,
@@ -154,7 +147,7 @@ function TravelerOnly({ children }: { children: ReactNode }) {
     return (
       <Empty
         title="Увійдіть у профіль"
-        text="Авторизуйтеся за електронною поштою або через Google, Apple чи Facebook, щоб керувати своїми бронюваннями, обраним і профілем."
+        text="Авторизуйтеся за електронною поштою або через Google, Apple чи Facebook (Supabase Auth), щоб керувати своїми бронюваннями, обраним і профілем."
         action={
           <div className="flex flex-wrap justify-center gap-2">
             <Button asChild>
@@ -223,7 +216,7 @@ export function FavoritesPage() {
         title="Обране"
         description={
           session.uid
-            ? "Об'єкти, які ви зберегли у своєму обліковому записі."
+            ? "Об'єкти, які ви зберегли у своєму обліковому записі Supabase."
             : "Об'єкти, які ви зберегли в цьому браузері."
         }
       />
@@ -250,7 +243,9 @@ export function FavoritesPage() {
 
 export function TripsPage() {
   const app = useApp();
+  const navigate = useNavigate();
   const [action, setAction] = useState<PendingAction | null>(null);
+  const [payingId, setPayingId] = useState("");
   const [reviewTarget, setReviewTarget] = useState<{ listingId: string; title: string } | null>(
     null,
   );
@@ -259,16 +254,61 @@ export function TripsPage() {
   const [threadId, setThreadId] = useState("");
   const [replyText, setReplyText] = useState("");
   const me = currentUser(app);
-  const today = toISODate(new Date());
   const mine = app.bookings.filter((b) => isTravelerOfRecord(b, me));
   const myThreads = app.threads.filter((t) => isTravelerOfRecord(t, me));
   const activeThread = myThreads.find((t) => t.id === threadId) ?? myThreads[0];
+
+  const startOnlinePayment = async (bookingId: string) => {
+    const b = mine.find((x) => x.id === bookingId);
+    const l = b ? app.listings.find((x) => x.id === b.listingId) : undefined;
+    if (!b || !l) return;
+    setPayingId(bookingId);
+    try {
+      const effectiveCommissionPct =
+        typeof b.commissionPct === "number"
+          ? b.commissionPct
+          : resolveEffectiveCommissionPct(app.settings, l);
+      const providerFeePct = resolveProviderFeePct(app.settings);
+      const resp = await createPaymentOrder({
+        bookingId: b.id,
+        listingId: l.id,
+        listingTitle: l.title,
+        listingCategory: l.category,
+        hostId: l.hostId,
+        hostUid: l.hostUid ?? l.hostId,
+        travelerName: me?.name ?? "Мандрівник",
+        travelerEmail: me?.email ?? "",
+        price: l.price,
+        seasonal: l.seasonal,
+        includedGuests: l.includedGuests,
+        extraGuestFee: l.extraGuestFee,
+        from: b.from,
+        to: b.to,
+        guests: b.guests,
+        commissionPct: effectiveCommissionPct,
+        providerFeePct,
+        currency: b.currency ?? l.currency,
+        idempotencyKey: `retry:${b.id}:${Date.now()}`,
+      });
+      attachBookingPaymentOrder(
+        b.id,
+        resp.order.orderId,
+        resp.order.provider,
+        resp.order.mode,
+      );
+      void navigate({ to: "/pay/$orderId", params: { orderId: resp.order.orderId } });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Не вдалося відкрити платіжну сторінку");
+    } finally {
+      setPayingId("");
+    }
+  };
 
   return (
     <TravelShell>
       <PageHeader
         title="Мої бронювання"
-        description="Відстежуйте підтверджені бронювання, оплату безпосередньо власнику при заселенні, підтвердження проживання та повідомлення."
+        description="Відстежуйте статуси заявок, підтвердження, сповіщення, повідомлення власникам та умови скасування."
       />
       <TravelerOnly>
         <NotificationsPanel
@@ -296,19 +336,6 @@ export function TripsPage() {
                   me &&
                   (r.authorId === me.id || (me.uid && r.authorUid === me.uid)),
               );
-              const directMethod = b.paymentMethod ?? "cash";
-              const directStatus = b.hostPaymentStatus ?? "awaiting_onsite";
-              const canConfirmStay =
-                (b.status === "checked_in" ||
-                  b.status === "awaiting_stay_confirmation" ||
-                  (b.status === "confirmed" && b.to <= today)) &&
-                (!b.travelerStayConfirmation || b.travelerStayConfirmation === "pending");
-              const canOpenDispute =
-                b.status === "confirmed" ||
-                b.status === "checked_in" ||
-                b.status === "awaiting_stay_confirmation" ||
-                b.status === "completed";
-
               return (
                 <li
                   key={b.id}
@@ -326,17 +353,33 @@ export function TripsPage() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <BookingStatusPill status={b.status} />
-                      <span
-                        className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
-                          directStatus === "owner_confirmed"
-                            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
-                            : directStatus === "disputed"
-                              ? "bg-destructive/15 text-destructive"
-                              : "bg-secondary text-muted-foreground"
-                        }`}
-                      >
-                        {HOST_PAYMENT_STATUS_LABELS[directStatus]}
-                      </span>
+                      {b.paymentStatus &&
+                        (b.paymentStatus !== "unpaid" || b.status === "awaiting_payment") && (
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${
+                              b.paymentStatus === "paid"
+                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                                : b.paymentStatus === "refunded" ||
+                                    b.paymentStatus === "partial_refund"
+                                  ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                                  : b.paymentStatus === "failed"
+                                    ? "bg-destructive/15 text-destructive"
+                                    : "bg-amber-500/15 text-amber-800 dark:text-amber-200"
+                            }`}
+                          >
+                            {b.paymentStatus === "paid"
+                              ? b.paymentMode === "test"
+                                ? "Оплачено (Тест)"
+                                : "Оплачено"
+                              : b.paymentStatus === "partial_refund"
+                                ? `Часткове повернення (${money(b.refundAmount ?? 0, b.currency)})`
+                                : b.paymentStatus === "refunded"
+                                  ? "Повернено"
+                                  : b.paymentStatus === "failed"
+                                    ? "Оплата відхилена"
+                                    : "Очікує оплату"}
+                          </span>
+                        )}
                       <span className="tabular text-xs text-muted-foreground">{b.id}</span>
                     </div>
                     {l ? (
@@ -354,33 +397,6 @@ export function TripsPage() {
                       {fmtDate(b.from, false)} – {fmtDate(b.to)} · {nightsLabel(b.nights)} ·{" "}
                       {guestsLabel(b.guests)}
                     </p>
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Оплата безпосередньо власнику при заселенні ·{" "}
-                      {DIRECT_PAYMENT_METHOD_LABELS[directMethod]}
-                    </p>
-                    {directStatus === "owner_confirmed" && (
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        Відмітка власника, не є банківським підтвердженням переказу
-                      </p>
-                    )}
-                    {b.travelerStayConfirmation && b.travelerStayConfirmation !== "pending" && (
-                      <p className="mt-0.5 text-xs text-muted-foreground">
-                        Ваша відмітка проживання:{" "}
-                        {
-                          {
-                            confirmed: "Проживання підтверджено",
-                            no_show: "Заїзд не відбувся",
-                            early_checkout: "Достроковий виїзд",
-                            issue: "Повідомлено про проблему",
-                          }[b.travelerStayConfirmation]
-                        }
-                      </p>
-                    )}
-                    {b.disputeReason && (
-                      <p className="mt-0.5 text-xs text-destructive">
-                        Спір / перевірка: {b.disputeReason}
-                      </p>
-                    )}
                     {(b.rejectionReason || b.refundReason) &&
                       (b.status === "rejected" || b.status === "cancelled") && (
                         <p className="mt-1 text-xs text-muted-foreground">
@@ -392,84 +408,29 @@ export function TripsPage() {
                     <span className="tabular font-display text-lg font-semibold">
                       {money(b.total, b.currency)}
                     </span>
-                    <div className="flex flex-wrap justify-end gap-1.5">
-                      {canConfirmStay && (
-                        <>
+                    <div className="flex flex-wrap gap-2">
+                      {(app.settings.livePaymentsEnabled ||
+                        b.isTest ||
+                        b.status === "awaiting_payment") &&
+                        (b.status === "awaiting_payment" ||
+                          b.status === "pending" ||
+                          b.status === "confirmed") &&
+                        b.paymentStatus !== "paid" &&
+                        b.paymentStatus !== "partial_refund" &&
+                        b.paymentStatus !== "refunded" &&
+                        l && (
                           <Button
                             size="sm"
-                            onClick={() => {
-                              try {
-                                submitStayConfirmation(b.id, "traveler", "confirmed");
-                                toast.success("Проживання підтверджено");
-                              } catch (err) {
-                                toast.error(
-                                  err instanceof Error ? err.message : "Помилка підтвердження",
-                                );
-                              }
-                            }}
+                            disabled={payingId === b.id}
+                            onClick={() => void startOnlinePayment(b.id)}
                           >
-                            Підтвердити проживання
+                            {payingId === b.id
+                              ? "Відкриття…"
+                              : b.paymentStatus === "failed"
+                                ? "Повторити оплату"
+                                : "Оплатити онлайн"}
                           </Button>
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            onClick={() =>
-                              setAction({
-                                title: "Повідомити про проблему з проживанням?",
-                                description: `Бронювання ${b.id} буде переведено у статус «Потребує перевірки» адміністратором.`,
-                                confirmLabel: "Надіслати",
-                                reasonLabel: "Опишіть проблему",
-                                onConfirm: (reason) => {
-                                  submitStayConfirmation(b.id, "traveler", "issue", { note: reason });
-                                  toast.success("Звернення зафіксовано для перевірки");
-                                },
-                              })
-                            }
-                          >
-                            Повідомити про проблему
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            onClick={() =>
-                              setAction({
-                                title: "Позначити, що заїзд не відбувся?",
-                                description: `Бронювання ${b.id} буде перевірено платформою перед фінальним закриттям.`,
-                                confirmLabel: "Підтвердити",
-                                reasonLabel: "Коментар (необов'язково)",
-                                onConfirm: (reason) => {
-                                  submitStayConfirmation(b.id, "traveler", "no_show", {
-                                    note: reason,
-                                  });
-                                  toast.success("Інформацію про незаїзд передано");
-                                },
-                              })
-                            }
-                          >
-                            Незаїзд
-                          </Button>
-                        </>
-                      )}
-                      {canOpenDispute && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          onClick={() =>
-                            setAction({
-                              title: "Відкрити спір щодо бронювання?",
-                              description: `Бронювання ${b.id} буде передано адміністратору ROVVELA для розгляду.`,
-                              confirmLabel: "Відкрити спір",
-                              reasonLabel: "Опис ситуації (обов'язково)",
-                              onConfirm: (reason) => {
-                                openBookingDispute(b.id, "stay", reason);
-                                toast.success("Спір відкрито та передано на перевірку");
-                              },
-                            })
-                          }
-                        >
-                          Відкрити спір
-                        </Button>
-                      )}
+                        )}
                       {(b.status === "awaiting_payment" ||
                         b.status === "pending" ||
                         b.status === "confirmed") && (
@@ -477,15 +438,28 @@ export function TripsPage() {
                           variant="outline"
                           size="sm"
                           onClick={() => {
+                            const refundQuote = calcRefundQuote(
+                              b.total,
+                              l?.cancellation ?? "moderate",
+                              b.from,
+                            );
+                            const isPaid =
+                              b.paymentStatus === "paid" || b.paymentStatus === "partial_refund";
                             setAction({
                               title: "Скасувати бронювання?",
-                              description: `Бронювання ${b.id} буде скасовано, зайняті дати у календарі звільнено, а комісія за невідбуте проживання не нараховується.`,
+                              description: isPaid
+                                ? `${refundQuote.reason} Розрахункове повернення: ${money(refundQuote.refundAmount, b.currency)} (${refundQuote.refundPercent}%). Дати буде звільнено.`
+                                : `Бронювання ${b.id} буде скасовано, а зайняті дати звільнено.`,
                               confirmLabel: "Скасувати бронювання",
                               destructive: true,
                               onConfirm: () => {
                                 void cancelBookingWithPolicyRefund(b.id, "traveler")
-                                  .then(() => {
-                                    toast.success("Бронювання скасовано, дати звільнено");
+                                  .then((res) => {
+                                    toast.success(
+                                      res.refundAmount > 0
+                                        ? `Бронювання скасовано. Повернення: ${money(res.refundAmount, b.currency)}`
+                                        : "Бронювання скасовано",
+                                    );
                                   })
                                   .catch((err) =>
                                     toast.error(
@@ -706,7 +680,7 @@ export function ProfilePage() {
               title="Останні сповіщення"
               maxItems={5}
             />
-            <Panel title="Особисті дані">
+            <Panel title="Особисті дані" action={<DemoTag>Supabase профіль</DemoTag>}>
               <form
                 className="grid gap-4 sm:grid-cols-2"
                 onSubmit={(e) => {
@@ -1032,12 +1006,10 @@ export function LoginPage() {
   const [newPassword, setNewPassword] = useState("");
   const [confirmNewPassword, setConfirmNewPassword] = useState("");
   const [legalAgreed, setLegalAgreed] = useState(false);
-  const [hostCoopAgreed, setHostCoopAgreed] = useState(false);
   const [marketingAgreed, setMarketingAgreed] = useState(false);
   const [resetSentTo, setResetSentTo] = useState("");
   const [justSignedIn, setJustSignedIn] = useState(false);
   const [providers, setProviders] = useState<AuthProviderAvailability | null>(null);
-  const hostAgreementVersion = getCurrentHostAgreementVersion(app);
 
   const visibleCards = ROLE_CARDS.filter((c) => (c.role === "admin" ? session.isAdmin : true));
 
@@ -1138,12 +1110,6 @@ export function LoginPage() {
       toast.error("Погодьтеся з обов'язковими умовами ROVVELA перед реєстрацією");
       return;
     }
-    if (registerRole === "host" && !hostCoopAgreed) {
-      toast.error(
-        `Для реєстрації власника необхідно прийняти «Умови співпраці власника з ROVVELA» (v${hostAgreementVersion})`,
-      );
-      return;
-    }
     if (password !== confirmPassword) {
       toast.error("Паролі не співпадають");
       return;
@@ -1154,13 +1120,6 @@ export function LoginPage() {
       requestedRole: registerRole,
     })
       .then(({ verificationSent }) => {
-        if (registerRole === "host") {
-          try {
-            acceptHostLegalAgreement(hostAgreementVersion);
-          } catch {
-            // Will be persisted upon email verification / first listing publish
-          }
-        }
         setPassword("");
         setConfirmPassword("");
         setJustSignedIn(true);
@@ -1214,7 +1173,8 @@ export function LoginPage() {
   return (
     <TravelShell>
       <div className="mx-auto max-w-3xl py-4">
-        <h1 className="text-3xl font-semibold">
+        <DemoTag>Supabase Auth</DemoTag>
+        <h1 className="mt-3 text-3xl font-semibold">
           {session.passwordRecovery
             ? "Встановлення нового пароля"
             : session.uid
@@ -1515,33 +1475,6 @@ export function LoginPage() {
                     ROVVELA.
                   </span>
                 </label>
-                {registerRole === "host" && (
-                  <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-primary/30 bg-primary/5 p-3 text-xs leading-relaxed text-muted-foreground">
-                    <input
-                      type="checkbox"
-                      checked={hostCoopAgreed}
-                      onChange={(e) => setHostCoopAgreed(e.target.checked)}
-                      className="mt-0.5 size-4 rounded border-input accent-primary"
-                    />
-                    <span>
-                      <strong className="text-foreground">
-                        Обов&apos;язково для власників (v{hostAgreementVersion}):
-                      </strong>{" "}
-                      я приймаю{" "}
-                      <Link
-                        to="/legal/$slug"
-                        params={{ slug: "host-terms" }}
-                        className="font-medium text-foreground underline"
-                      >
-                        Умови співпраці власника з ROVVELA
-                      </Link>
-                      , включаючи порядок розрахунків напряму з гостями, нарахування та сплати
-                      комісії ROVVELA за фактично завершені проживання, перевірку статусу проживання
-                      та правила обмеження нових бронювань при тривалій прострочці. Електронне
-                      прийняття фіксується в обліковому записі (не є КЕП).
-                    </span>
-                  </label>
-                )}
                 <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border bg-muted/20 p-3 text-xs leading-relaxed text-muted-foreground">
                   <input
                     type="checkbox"
@@ -1636,7 +1569,7 @@ export function LoginPage() {
             </div>
             {providers?.loaded && (!googleAvailable || !appleAvailable || !facebookAvailable) && (
               <p className="mt-2.5 text-xs text-muted-foreground">
-                Доступні способи входу:{" "}
+                Поточний стан Supabase Auth:{" "}
                 {[
                   googleAvailable ? "Google — активний" : null,
                   appleAvailable ? "Apple — активний" : null,
@@ -1657,7 +1590,7 @@ export function LoginPage() {
                 <div>
                   <p className="font-semibold">Первинне наповнення бази даних</p>
                   <p className="text-xs text-muted-foreground">
-                    Перенесіть 7 демонстраційних об'єктів у базу даних.
+                    Перенесіть 42 демонстраційні об'єкти у Supabase PostgreSQL.
                   </p>
                 </div>
                 <Button

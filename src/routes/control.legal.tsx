@@ -1,10 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { lazyRoute } from "@/modules/shared/ui/lazy-route";
-
-const ControlLegalPage = lazyRoute(
-  () => import("@/modules/shared/pages/LegalPages"),
-  "ControlLegalPage",
-);
+import { ControlLegalPage } from "@/modules/shared/pages/LegalPages";
 
 export const Route = createFileRoute("/control/legal")({
   head: () => ({

@@ -1,5 +1,3 @@
-import { resolvePublicAssetUrl } from "@/lib/site-config";
-
 export type SettlementType = "місто" | "селище" | "село" | "курорт";
 
 export interface GeoRegion {
@@ -400,9 +398,7 @@ export async function loadUkraineGeoCatalog(): Promise<UkraineGeoIndex> {
       }
       payload = JSON.parse(raw) as GeoCatalogPayload;
     } else {
-      const res = await fetch(resolvePublicAssetUrl("data/ua-settlements.json"), {
-        cache: "force-cache",
-      });
+      const res = await fetch("/data/ua-settlements.json", { cache: "force-cache" });
       if (!res.ok) {
         throw new Error(`Помилка завантаження довідника населених пунктів (${res.status})`);
       }

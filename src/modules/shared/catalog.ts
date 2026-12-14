@@ -1,4 +1,4 @@
-import type { Cancellation, CategoryId, CommissionEntryStatus, ListingStatus, BookingStatus } from "./types";
+import type { Cancellation, CategoryId, ListingStatus, BookingStatus } from "./types";
 
 export type BaseField = "sleeps" | "bedrooms" | "beds" | "bathrooms";
 
@@ -77,68 +77,21 @@ export const STATUS_LABELS: Record<ListingStatus, string> = {
   paused: "Призупинено",
   blocked: "Заблоковано",
   archived: "В архіві",
-  deleted: "Видалено",
 };
 
 export const BOOKING_LABELS: Record<BookingStatus, string> = {
-  awaiting_payment: "Очікує оплату (архів)",
+  awaiting_payment: "Очікує оплату",
   pending: "Очікує підтвердження",
   confirmed: "Підтверджено",
-  checked_in: "Гість заселився",
-  awaiting_stay_confirmation: "Очікує підтвердження проживання",
-  completed: "Проживання завершено",
-  needs_review: "Потребує перевірки",
-  no_show: "Незаїзд",
-  early_checkout: "Достроковий виїзд",
+  completed: "Завершено",
   rejected: "Відхилено",
   cancelled: "Скасовано",
 };
 
-export const DIRECT_PAYMENT_METHODS = [
-  { id: "cash" as const, label: "Готівкою власнику при заселенні" },
-  { id: "card_to_owner" as const, label: "Переказ на картку / рахунок власника" },
-  { id: "other_agreed" as const, label: "Інший спосіб за домовленістю з власником" },
-] as const;
-
-export const DIRECT_PAYMENT_METHOD_LABELS = {
-  cash: "Готівкою при заселенні",
-  card_to_owner: "На картку / рахунок власника",
-  other_agreed: "За домовленістю з власником",
-} as const;
-
-export const HOST_PAYMENT_STATUS_LABELS = {
-  awaiting_onsite: "Очікується оплата на місці",
-  owner_confirmed: "Власник підтвердив отримання оплати",
-  unconfirmed: "Оплата не підтверджена",
-  disputed: "Спір по оплаті",
-} as const;
-
-export const COMMISSION_STATUS_LABELS: Record<CommissionEntryStatus, string> = {
-  unpaid: "До сплати",
-  accrued: "Нараховано до сплати",
-  partial: "Частково сплачено",
-  partially_paid: "Частково сплачено",
-  paid: "Оплачено",
-  overdue: "Прострочено",
-  waived: "Списано",
-  adjusted: "Скориговано",
-  disputed: "Спірне нарахування",
-  cancelled: "Скасовано",
-};
-
 export const CANCELLATION: Record<Cancellation, { label: string; text: string }> = {
-  flexible: {
-    label: "Гнучкі",
-    text: "Безкоштовне скасування за 24 години до заїзду. Оплата проживання здійснюється безпосередньо власнику при заселенні.",
-  },
-  moderate: {
-    label: "Помірні",
-    text: "Безкоштовне скасування за 5 днів до заїзду. Пізніше скасування або незаїзд регулюються правилами власника.",
-  },
-  strict: {
-    label: "Суворі",
-    text: "Безкоштовне скасування за 14 днів до заїзду. Пізніше скасування або незаїзд фіксуються відповідно до правил об'єкта.",
-  },
+  flexible: { label: "Гнучкі", text: "Безкоштовне скасування за 24 години до заїзду." },
+  moderate: { label: "Помірні", text: "Безкоштовне скасування за 5 днів до заїзду, далі — 50%." },
+  strict: { label: "Суворі", text: "Повернення 50% при скасуванні за 14 днів до заїзду." },
 };
 
 export const ROLE_LABELS = {
