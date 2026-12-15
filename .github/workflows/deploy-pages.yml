@@ -1,3 +1,4 @@
+
 name: Deploy ROVVELA to GitHub Pages
 
 on:
@@ -58,6 +59,23 @@ jobs:
           fi
           echo "Building ROVVELA with VITE_BASE_PATH=${VITE_BASE_PATH}"
           npm run build:pages
+
+      - name: Verify dist output before upload
+        run: |
+          test -f ./dist/index.html
+          test -f ./dist/404.html
+          test -f ./dist/.nojekyll
+          test -f ./dist/favicon.svg
+          test -f ./dist/data/ua-settlements.json
+          if grep -q "/src/main.spa.tsx" ./dist/index.html; then
+            echo "ERROR: dist/index.html still references raw /src/main.spa.tsx"
+            exit 1
+          fi
+          if grep -q "%BASE_URL%" ./dist/index.html; then
+            echo "ERROR: dist/index.html still contains unresolved %BASE_URL%"
+            exit 1
+          fi
+          ls -la ./dist
 
       - name: Upload dist artifact for GitHub Pages
         uses: actions/upload-pages-artifact@v3
